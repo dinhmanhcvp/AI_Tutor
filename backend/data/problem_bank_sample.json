@@ -1,0 +1,452 @@
+{
+  "version": "1.0.0",
+  "problems": [
+    {
+      "problem_id": "math9_sqrt_01",
+      "subject": "Toán 9 - Ôn thi vào 10",
+      "topic_tag": "phuong_trinh_chua_can",
+      "difficulty": "medium",
+      "verified": true,
+      "statement_latex": "\\text{Tìm số nghiệm của phương trình } \\sqrt{2x - 1} = x - 2",
+      "options": {
+        "A": "2 nghiệm (x = 5, x = 1)",
+        "B": "1 nghiệm (x = 5)",
+        "C": "1 nghiệm (x = 1)",
+        "D": "Vô nghiệm"
+      },
+      "correct_option": "B",
+      "trap_option": "A",
+      "trap_explanation": "Học sinh bình phương hai vế ngay mà quên điều kiện vế phải x - 2 >= 0, dẫn đến nhận nhầm nghiệm ngoại lai x = 1.",
+      "verified_steps": [
+        {
+          "step_id": "s1",
+          "latex": "\\text{ĐKXĐ (điều kiện có nghiệm): } x - 2 \\ge 0 \\Leftrightarrow x \\ge 2",
+          "sympy_check": "solveset(x - 2 >= 0, x, S.Reals) == Interval(2, oo)",
+          "key_point": "Bắt buộc đặt điều kiện không âm cho vế phải trước khi bình phương hai vế.",
+          "highlight_target": "problem_rhs"
+        },
+        {
+          "step_id": "s2",
+          "latex": "2x - 1 = (x - 2)^2 \\Leftrightarrow x^2 - 6x + 5 = 0",
+          "sympy_check": "simplify((2*x - 1 - (x - 2)**2) + (x**2 - 6*x + 5)) == 0",
+          "key_point": "Bình phương hai vế, khai triển hằng đẳng thức và thu gọn về phương trình bậc hai.",
+          "highlight_target": "s2"
+        },
+        {
+          "step_id": "s3",
+          "latex": "x = 5 \\text{ (thỏa mãn } x \\ge 2\\text{) hoặc } x = 1 \\text{ (loại)}",
+          "sympy_check": "solveset(Eq(x**2 - 6*x + 5, 0), x, domain=Interval(2, oo)) == FiniteSet(5)",
+          "key_point": "Đối chiếu lại điều kiện x >= 2 để loại nghiệm ngoại lai x = 1. Vậy chỉ có 1 nghiệm x = 5.",
+          "highlight_target": "s3"
+        }
+      ],
+      "common_student_questions": [
+        {
+          "q_pattern": "Tại sao không cần đặt điều kiện 2x - 1 >= 0?",
+          "verified_answer": "Khi bình phương ra 2x trừ 1 bằng mở ngoặc ích trừ 2 đóng ngoặc tất cả bình phương thì vế phải luôn không âm, nên 2x trừ 1 tự động lớn hơn hoặc bằng 0 rồi, chỉ cần đặt ích trừ 2 lớn hơn hoặc bằng 0 là đủ và gọn nhất."
+        },
+        {
+          "q_pattern": "Thay x = 1 vào phương trình đầu sao lại sai ạ?",
+          "verified_answer": "Khi thay ích bằng 1 vào đề bài, vế trái là căn bậc hai của 1 bằng 1, còn vế phải là 1 trừ 2 bằng âm 1. Vì 1 khác âm 1 nên ích bằng 1 là nghiệm ngoại lai sinh ra lúc bình phương."
+        }
+      ],
+      "diagnostic_questions": [
+        {
+          "diag_id": "math9_sqrt_01_d1",
+          "statement_latex": "\\text{Điều kiện tương đương để giải phương trình } \\sqrt{3x + 1} = x - 1 \\text{ là gì?}",
+          "options": {
+            "A": "3x + 1 >= 0 và 3x + 1 = (x - 1)^2",
+            "B": "x >= 1 và 3x + 1 = (x - 1)^2",
+            "C": "x >= -1/3",
+            "D": "3x + 1 = x^2 - 1"
+          },
+          "correct_option": "B",
+          "trap_option": "A",
+          "misconception_note": "Đặt 3x + 1 >= 0 vẫn chưa chặn được trường hợp vế phải x - 1 bị âm."
+        },
+        {
+          "diag_id": "math9_sqrt_01_d2",
+          "statement_latex": "\\text{Phương trình } \\sqrt{x + 2} = -3 \\text{ có bao nhiêu nghiệm thực?}",
+          "options": {
+            "A": "1 nghiệm (x = 7)",
+            "B": "2 nghiệm (x = 7, x = -7)",
+            "C": "Vô nghiệm",
+            "D": "1 nghiệm (x = -2)"
+          },
+          "correct_option": "C",
+          "trap_option": "A",
+          "misconception_note": "Căn bậc hai số học luôn không âm nên không bao giờ bằng -3. Bình phương ngay sẽ dính bẫy x = 7."
+        },
+        {
+          "diag_id": "math9_sqrt_01_d3",
+          "statement_latex": "\\text{Tìm tập nghiệm của phương trình } \\sqrt{x + 3} = x + 1",
+          "options": {
+            "A": "S = {1; -2}",
+            "B": "S = {-2}",
+            "C": "S = {1}",
+            "D": "S = rỗng"
+          },
+          "correct_option": "C",
+          "trap_option": "A",
+          "misconception_note": "Nghiệm x = -2 làm vế phải x + 1 = -1 < 0 nên phải loại."
+        }
+      ]
+    },
+    {
+      "problem_id": "math9_vieta_02",
+      "subject": "Toán 9 - Ôn thi vào 10",
+      "topic_tag": "he_thuc_viet_tham_so",
+      "difficulty": "medium",
+      "verified": true,
+      "statement_latex": "\\text{Tìm tham số } m \\text{ để phương trình } x^2 - 2mx + m^2 + m - 2 = 0 \\text{ có hai nghiệm } x_1, x_2 \\text{ thỏa mãn } x_1^2 + x_2^2 = 16",
+      "options": {
+        "A": "m = -2 hoặc m = 3",
+        "B": "m = 3",
+        "C": "m = -2",
+        "D": "m = 2 hoặc m = -3"
+      },
+      "correct_option": "C",
+      "trap_option": "A",
+      "trap_explanation": "Học sinh áp dụng ngay hệ thức Vi-ét để tìm ra m = -2 và m = 3 mà quên xét điều kiện có nghiệm Delta' >= 0 (tức m <= 2), dẫn đến không loại giá trị m = 3.",
+      "verified_steps": [
+        {
+          "step_id": "s1",
+          "latex": "\\Delta' = (-m)^2 - (m^2 + m - 2) = 2 - m \\ge 0 \\Leftrightarrow m \\le 2",
+          "sympy_check": "solveset((-m)**2 - (m**2 + m - 2) >= 0, m, S.Reals) == Interval(-oo, 2)",
+          "key_point": "Trước khi dùng Vi-ét, bắt buộc tính Delta phẩy và đặt điều kiện phương trình có hai nghiệm thực m <= 2.",
+          "highlight_target": "s1"
+        },
+        {
+          "step_id": "s2",
+          "latex": "x_1^2 + x_2^2 = (x_1 + x_2)^2 - 2x_1x_2 = (2m)^2 - 2(m^2 + m - 2) = 2m^2 - 2m + 4",
+          "sympy_check": "simplify((2*m)**2 - 2*(m**2 + m - 2) - (2*m**2 - 2*m + 4)) == 0",
+          "key_point": "Biến đổi tổng bình phương hai nghiệm theo tổng và tích Vi-ét.",
+          "highlight_target": "s2"
+        },
+        {
+          "step_id": "s3",
+          "latex": "2m^2 - 2m + 4 = 16 \\Leftrightarrow m^2 - m - 6 = 0 \\Leftrightarrow m = -2 \\text{ (nhận) hoặc } m = 3 \\text{ (loại)}",
+          "sympy_check": "solveset(Eq(2*m**2 - 2*m + 4, 16), m, domain=Interval(-oo, 2)) == FiniteSet(-2)",
+          "key_point": "Đối chiếu điều kiện m <= 2: giá trị m = 3 làm phương trình vô nghiệm thực nên phải loại, chỉ nhận m = -2.",
+          "highlight_target": "s3"
+        }
+      ],
+      "common_student_questions": [
+        {
+          "q_pattern": "Đề chỉ nói hai nghiệm chứ không nói phân biệt nên dùng Delta' >= 0 hay > 0 ạ?",
+          "verified_answer": "Khi đề bài nói có hai nghiệm ích 1, ích 2 mà không yêu cầu hai nghiệm phân biệt thì bao gồm cả trường hợp nghiệm kép, nên ta đặt đen ta phẩy lớn hơn hoặc bằng 0."
+        },
+        {
+          "q_pattern": "Tại sao m = 3 vẫn tính ra được x1^2 + x2^2 = 16 mà lại sai?",
+          "verified_answer": "Với m bằng 3 thì đen ta phẩy bằng âm 1 nhỏ hơn 0, phương trình không có nghiệm thực nào. Tổng và tích đó là của hai nghiệm phức ngoài chương trình Toán 9, nên trong tập số thực bắt buộc phải loại m bằng 3."
+        }
+      ],
+      "diagnostic_questions": [
+        {
+          "diag_id": "math9_vieta_02_d1",
+          "statement_latex": "\\text{Điều kiện để phương trình } x^2 - 4x + m - 1 = 0 \\text{ có hai nghiệm phân biệt là gì?}",
+          "options": {
+            "A": "m <= 5",
+            "B": "m < 5",
+            "C": "m > 5",
+            "D": "m < 3"
+          },
+          "correct_option": "B",
+          "trap_option": "A",
+          "misconception_note": "Hai nghiệm phân biệt yêu cầu Delta' = 4 - (m - 1) = 5 - m > 0 (dấu lớn hơn nghiêm ngặt)."
+        },
+        {
+          "diag_id": "math9_vieta_02_d2",
+          "statement_latex": "\\text{Biểu thức } x_1^2 + x_2^2 \\text{ được viết đúng theo } S = x_1 + x_2 \\text{ và } P = x_1 x_2 \\text{ là:}",
+          "options": {
+            "A": "S^2 - P",
+            "B": "S^2 + 2P",
+            "C": "S^2 - 2P",
+            "D": "(S - P)^2"
+          },
+          "correct_option": "C",
+          "trap_option": "A",
+          "misconception_note": "(x1 + x2)^2 = x1^2 + 2*x1*x2 + x2^2 nên phải trừ đi 2P chứ không phải trừ P."
+        },
+        {
+          "diag_id": "math9_vieta_02_d3",
+          "statement_latex": "\\text{Với } m = 4 \\text{ thì phương trình } x^2 - 2x + m = 0 \\text{ có tổng hai nghiệm thực bằng bao nhiêu?}",
+          "options": {
+            "A": "2",
+            "B": "-2",
+            "C": "4",
+            "D": "Không tồn tại vì phương trình vô nghiệm thực"
+          },
+          "correct_option": "D",
+          "trap_option": "A",
+          "misconception_note": "Delta' = 1 - 4 = -3 < 0 nên phương trình vô nghiệm thực, không được kết luận tổng hai nghiệm thực bằng 2."
+        }
+      ]
+    },
+    {
+      "problem_id": "math9_frac_03",
+      "subject": "Toán 9 - Ôn thi vào 10",
+      "topic_tag": "phuong_trinh_chua_an_o_mau",
+      "difficulty": "easy",
+      "verified": true,
+      "statement_latex": "\\text{Giải phương trình } \\frac{x}{x - 2} - \\frac{2}{x + 2} = \\frac{8}{x^2 - 4}",
+      "options": {
+        "A": "x = 2 hoặc x = -2",
+        "B": "x = 2",
+        "C": "x = -2",
+        "D": "Vô nghiệm"
+      },
+      "correct_option": "D",
+      "trap_option": "A",
+      "trap_explanation": "Học sinh quy đồng và khử mẫu giải ra x^2 = 4 <=> x = +-2 rồi khoanh ngay đáp án A, quên mất cả hai giá trị này đều làm mẫu số x^2 - 4 bằng 0.",
+      "verified_steps": [
+        {
+          "step_id": "s1",
+          "latex": "\\text{ĐKXĐ: } x - 2 \\ne 0 \\text{ và } x + 2 \\ne 0 \\Leftrightarrow x \\ne \\pm 2",
+          "sympy_check": "solveset(Eq(x**2 - 4, 0), x, S.Reals) == FiniteSet(-2, 2)",
+          "key_point": "Tìm điều kiện xác định để mọi mẫu thức đều khác 0 trước khi quy đồng.",
+          "highlight_target": "s1"
+        },
+        {
+          "step_id": "s2",
+          "latex": "\\text{Quy đồng khử mẫu: } x(x + 2) - 2(x - 2) = 8 \\Leftrightarrow x^2 + 4 = 8 \\Leftrightarrow x^2 = 4",
+          "sympy_check": "simplify(x*(x + 2) - 2*(x - 2) - (x**2 + 4)) == 0",
+          "key_point": "Nhân chéo với mẫu thức chung (x - 2)(x + 2) và thu gọn hai hạng tử 2x - 2x.",
+          "highlight_target": "s2"
+        },
+        {
+          "step_id": "s3",
+          "latex": "x = 2 \\text{ (loại) hoặc } x = -2 \\text{ (loại)} \\Rightarrow \\text{Phương trình vô nghiệm}",
+          "sympy_check": "solveset(Eq(x/(x - 2) - 2/(x + 2), 8/(x**2 - 4)), x, S.Reals) == EmptySet",
+          "key_point": "Đối chiếu điều kiện x khác cộng trừ 2, cả hai nghiệm đều bị loại nên tập nghiệm rỗng.",
+          "highlight_target": "s3"
+        }
+      ],
+      "common_student_questions": [
+        {
+          "q_pattern": "Sao bước khử mẫu dùng dấu suy ra hay dấu tương đương ạ?",
+          "verified_answer": "Khi khử mẫu chứa ẩn, ta nên dùng dấu suy ra vì phép nhân với mẫu thức có thể sinh thêm nghiệm làm mẫu bằng 0, sau đó bước cuối mới đối chiếu điều kiện xác định để loại nghiệm."
+        }
+      ],
+      "diagnostic_questions": [
+        {
+          "diag_id": "math9_frac_03_d1",
+          "statement_latex": "\\text{Tập nghiệm của phương trình } \\frac{x^2 - 9}{x - 3} = 0 \\text{ là:}",
+          "options": {
+            "A": "S = {3; -3}",
+            "B": "S = {-3}",
+            "C": "S = {3}",
+            "D": "S = rỗng"
+          },
+          "correct_option": "B",
+          "trap_option": "A",
+          "misconception_note": "x = 3 làm mẫu x - 3 = 0 nên bị loại, chỉ còn nghiệm x = -3."
+        },
+        {
+          "diag_id": "math9_frac_03_d2",
+          "statement_latex": "\\text{Điều kiện xác định của phương trình } \\frac{1}{x} + \\frac{2}{x - 1} = 3 \\text{ là:}",
+          "options": {
+            "A": "x != 0 hoặc x != 1",
+            "B": "x != 0 và x != 1",
+            "C": "x > 1",
+            "D": "x != 1"
+          },
+          "correct_option": "B",
+          "trap_option": "A",
+          "misconception_note": "Tất cả các mẫu đều phải đồng thời khác 0 nên phải dùng liên từ VÀ (đồng thời), không dùng HOẶC."
+        },
+        {
+          "diag_id": "math9_frac_03_d3",
+          "statement_latex": "\\text{Số nghiệm của phương trình } \\frac{x}{x - 1} = \\frac{1}{x - 1} \\text{ là:}",
+          "options": {
+            "A": "1 nghiệm (x = 1)",
+            "B": "Vô số nghiệm",
+            "C": "Vô nghiệm",
+            "D": "2 nghiệm"
+          },
+          "correct_option": "C",
+          "trap_option": "A",
+          "misconception_note": "Khử mẫu ra x = 1 nhưng ĐKXĐ là x != 1 nên phương trình vô nghiệm."
+        }
+      ]
+    },
+    {
+      "problem_id": "math9_abs_04",
+      "subject": "Toán 9 - Ôn thi vào 10",
+      "topic_tag": "hang_dang_thuc_can_bac_hai",
+      "difficulty": "medium",
+      "verified": true,
+      "statement_latex": "\\text{Tìm tập nghiệm của phương trình } \\sqrt{x^2 - 6x + 9} = 3 - x",
+      "options": {
+        "A": "S = (-\\infty; 3] (mọi x <= 3)",
+        "B": "S = {3} (chỉ có x = 3)",
+        "C": "S = [3; +\\infty) (mọi x >= 3)",
+        "D": "Vô nghiệm"
+      },
+      "correct_option": "A",
+      "trap_option": "B",
+      "trap_explanation": "Học sinh phá căn sai hằng đẳng thức thành x - 3 = 3 - x <=> 2x = 6 <=> x = 3, quên dấu giá trị tuyệt đối |x - 3| = 3 - x đúng với vô số giá trị x <= 3.",
+      "verified_steps": [
+        {
+          "step_id": "s1",
+          "latex": "\\sqrt{x^2 - 6x + 9} = \\sqrt{(x - 3)^2} = |x - 3|",
+          "sympy_check": "simplify(sqrt((x - 3)**2) - Abs(x - 3)) == 0",
+          "key_point": "Đưa biểu thức dưới dấu căn về bình phương một hiệu và áp dụng hằng đẳng thức căn A bình phương bằng trị tuyệt đối của A.",
+          "highlight_target": "s1"
+        },
+        {
+          "step_id": "s2",
+          "latex": "|x - 3| = 3 - x \\Leftrightarrow |x - 3| = -(x - 3)",
+          "sympy_check": "simplify((3 - x) + (x - 3)) == 0",
+          "key_point": "Nhận diện vế phải 3 - x chính là số đối của biểu thức x - 3 bên trong trị tuyệt đối.",
+          "highlight_target": "s2"
+        },
+        {
+          "step_id": "s3",
+          "latex": "|A| = -A \\Leftrightarrow A \\le 0 \\Rightarrow x - 3 \\le 0 \\Leftrightarrow x \\le 3",
+          "sympy_check": "solveset(Eq(Abs(x - 3), 3 - x), x, S.Reals) == Interval(-oo, 3)",
+          "key_point": "Trị tuyệt đối của A bằng trừ A khi và chỉ khi A nhỏ hơn hoặc bằng 0. Vậy tập nghiệm là toàn bộ nửa khoảng từ âm vô cùng đến 3.",
+          "highlight_target": "s3"
+        }
+      ],
+      "common_student_questions": [
+        {
+          "q_pattern": "Em bình phương hai vế lên thì ra 0 = 0, sao không phải là mọi x thuộc R ạ?",
+          "verified_answer": "Rất tinh ý! Khi bình phương ra 0 bằng 0, nhiều bạn tưởng nghiệm đúng với mọi ích. Nhưng nhớ điều kiện vế phải không âm là 3 trừ ích lớn hơn hoặc bằng 0, tương đương ích nhỏ hơn hoặc bằng 3 nhé."
+        }
+      ],
+      "diagnostic_questions": [
+        {
+          "diag_id": "math9_abs_04_d1",
+          "statement_latex": "\\text{Với } a < 2 \\text{ thì biểu thức } \\sqrt{(a - 2)^2} \\text{ rút gọn bằng:}",
+          "options": {
+            "A": "a - 2",
+            "B": "2 - a",
+            "C": "(a - 2)^2",
+            "D": "a + 2"
+          },
+          "correct_option": "B",
+          "trap_option": "A",
+          "misconception_note": "Vì a < 2 nên a - 2 < 0, do đó |a - 2| = -(a - 2) = 2 - a."
+        },
+        {
+          "diag_id": "math9_abs_04_d2",
+          "statement_latex": "\\text{Tập nghiệm của phương trình } |x - 5| = x - 5 \\text{ là:}",
+          "options": {
+            "A": "S = {5}",
+            "B": "S = (-\\infty; 5]",
+            "C": "S = [5; +\\infty)",
+            "D": "S = R"
+          },
+          "correct_option": "C",
+          "trap_option": "A",
+          "misconception_note": "|A| = A đúng với mọi A >= 0, tức mọi x >= 5 chứ không chỉ riêng x = 5."
+        },
+        {
+          "diag_id": "math9_abs_04_d3",
+          "statement_latex": "\\text{Tính giá trị biểu thức } \\sqrt{(1 - \\sqrt{2})^2}",
+          "options": {
+            "A": "1 - \\sqrt{2}",
+            "B": "\\sqrt{2} - 1",
+            "C": "3 - 2\\sqrt{2}",
+            "D": "-1"
+          },
+          "correct_option": "B",
+          "trap_option": "A",
+          "misconception_note": "Vì căn 2 xấp xỉ 1.414 > 1 nên 1 - căn 2 âm, kết quả căn bậc hai phải dương là căn 2 trừ 1."
+        }
+      ]
+    },
+    {
+      "problem_id": "math10_param_05",
+      "subject": "Toán 10 - Tam thức bậc hai",
+      "topic_tag": "bat_phuong_trinh_tham_so_he_so_a",
+      "difficulty": "hard",
+      "verified": true,
+      "statement_latex": "\\text{Có bao nhiêu giá trị nguyên của tham số } m \\text{ để } mx^2 - 2mx + 4 > 0 \\text{ đúng với mọi } x \\in \\mathbb{R}\\text{?}",
+      "options": {
+        "A": "3 giá trị",
+        "B": "5 giá trị",
+        "C": "4 giá trị",
+        "D": "2 giá trị"
+      },
+      "correct_option": "C",
+      "trap_option": "A",
+      "trap_explanation": "Học sinh áp dụng ngay điều kiện tam thức bậc hai m > 0 và Delta' < 0 để ra 0 < m < 4 (3 giá trị nguyên 1, 2, 3), mà quên xét trường hợp hệ số bậc hai m = 0 vẫn thỏa mãn 4 > 0 với mọi x.",
+      "verified_steps": [
+        {
+          "step_id": "s1",
+          "latex": "\\text{TH1: } m = 0 \\Rightarrow 0 \\cdot x^2 - 0 \\cdot x + 4 > 0 \\Leftrightarrow 4 > 0 \\text{ (luôn đúng } \\forall x \\in \\mathbb{R} \\Rightarrow \\text{nhận } m = 0\\text{)}",
+          "sympy_check": "simplify((0*x**2 - 2*0*x + 4) - 4) == 0",
+          "key_point": "Hệ số đứng trước x^2 có chứa tham số m nên bắt buộc phải xét riêng trường hợp suy biến m = 0 trước.",
+          "highlight_target": "s1"
+        },
+        {
+          "step_id": "s2",
+          "latex": "\\text{TH2: } m \\ne 0.\\text{ Yêu cầu } \\Leftrightarrow m > 0 \\text{ và } \\Delta' = m^2 - 4m < 0 \\Leftrightarrow 0 < m < 4",
+          "sympy_check": "Intersection(solveset(m > 0, m, S.Reals), solveset(m**2 - 4*m < 0, m, S.Reals)) == Interval(0, 4, True, True)",
+          "key_point": "Khi m khác 0, tam thức bậc hai dương trên toàn trục thực khi và chỉ khi hệ số a > 0 và Delta phẩy < 0 nghiêm ngặt.",
+          "highlight_target": "s2"
+        },
+        {
+          "step_id": "s3",
+          "latex": "\\text{Gộp TH1 và TH2: } 0 \\le m < 4.\\text{ Vì } m \\in \\mathbb{Z} \\Rightarrow m \\in \\{0; 1; 2; 3\\} \\text{ (4 giá trị)}",
+          "sympy_check": "Intersection(Interval(0, 4, False, True), Integers) == FiniteSet(0, 1, 2, 3)",
+          "key_point": "Hợp hai trường hợp được nửa khoảng từ 0 đến 4, đếm đủ 4 số nguyên là 0, 1, 2 và 3.",
+          "highlight_target": "s3"
+        }
+      ],
+      "common_student_questions": [
+        {
+          "q_pattern": "Khi nào mới phải xét riêng trường hợp hệ số a = 0 ạ?",
+          "verified_answer": "Cứ khi nào hệ số đứng trước ích bình phương có chứa tham số m và đề bài không nói rõ là tam thức bậc hai hay phương trình bậc hai, thì bắt buộc em phải xét riêng trường hợp hệ số đó bằng 0."
+        },
+        {
+          "q_pattern": "Sao ở bước 2 không lấy dấu bằng ở Delta' <= 0 ạ?",
+          "verified_answer": "Vì đề bài yêu cầu biểu thức lớn hơn 0 nghiêm ngặt. Nếu đen ta phẩy bằng 0 tại m bằng 4 thì biểu thức chạm giá trị 0 tại ích bằng 1, vi phạm dấu lớn hơn 0."
+        }
+      ],
+      "diagnostic_questions": [
+        {
+          "diag_id": "math10_param_05_d1",
+          "statement_latex": "\\text{Với } m = 0 \\text{ thì bất phương trình } mx^2 + mx - 2 > 0 \\text{ có tập nghiệm là:}",
+          "options": {
+            "A": "S = R",
+            "B": "S = rỗng",
+            "C": "S = {0}",
+            "D": "S = (0; +\\infty)"
+          },
+          "correct_option": "B",
+          "trap_option": "A",
+          "misconception_note": "Thay m = 0 vào được -2 > 0 (vô lý), nên trường hợp m = 0 này vô nghiệm, không phải lúc nào m = 0 cũng nhận!"
+        },
+        {
+          "diag_id": "math10_param_05_d2",
+          "statement_latex": "\\text{Điều kiện để } x^2 - 2mx + 9 \\ge 0 \\text{ với mọi } x \\in \\mathbb{R} \\text{ là:}",
+          "options": {
+            "A": "-3 < m < 3",
+            "B": "-3 <= m <= 3",
+            "C": "m >= 3",
+            "D": "m <= -3 hoặc m >= 3"
+          },
+          "correct_option": "B",
+          "trap_option": "A",
+          "misconception_note": "Bất phương trình có dấu >= 0 nên Delta' = m^2 - 9 <= 0 (được phép lấy dấu bằng tại m = +-3)."
+        },
+        {
+          "diag_id": "math10_param_05_d3",
+          "statement_latex": "\\text{Tập giá trị của } m \\text{ để } (m - 1)x^2 - 2(m - 1)x + 3 > 0, \\forall x \\in \\mathbb{R} \\text{ là:}",
+          "options": {
+            "A": "(1; 4)",
+            "B": "[1; 4)",
+            "C": "[1; 4]",
+            "D": "(0; 4)"
+          },
+          "correct_option": "B",
+          "trap_option": "A",
+          "misconception_note": "Xét riêng a = m - 1 = 0 <=> m = 1 thấy 3 > 0 luôn đúng, gộp với 1 < m < 4 được [1; 4)."
+        }
+      ]
+    }
+  ]
+}

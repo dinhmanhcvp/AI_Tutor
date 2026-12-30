@@ -1,0 +1,11 @@
+__pycache__/
+.pytest_cache/
+.venv/
+node_modules/
+.next/
+.env
+.agy/
+exports/
+backend/data/*.sqlite3*
+backend/data/media/
+distillation/workspace/
