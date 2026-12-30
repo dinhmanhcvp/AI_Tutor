@@ -9,4 +9,6 @@
 5. Lỗi thì trả lại agent kèm cách tái hiện. Đạt thì cập nhật `HANDOFF.md` và bảng mục 8 của `CONTEXT.md`, commit đúng các file của task đó (không `git add -A` khi còn agent khác đang chạy), rồi `git push origin main`. Chủ dự án đã cho phép tự đẩy mỗi mốc đã nghiệm thu (30/12/2026); không force push.
 6. Khi hạn mức của chính Claude sắp hết: dừng agent đang chạy, ghi trạng thái vào `HANDOFF.md`, rồi mới kết thúc.
 
-Chọn model: kiến trúc, async, bảo mật → `claude-opus-5-5-high` hoặc `gemini-4-carbon-high`; tính năng theo spec rõ → `claude-sonnet-5-5-high` hoặc `gemini-4-carbon-medium`; việc cơ học, tài liệu → `gemini-4-neon-medium`.
+Chọn model (mặc định dùng Gemini): kiến trúc, async, bảo mật → `gemini-4-carbon-high`; tính năng theo spec rõ → `gemini-4-carbon-medium`; việc cơ học, tài liệu → `gemini-4-neon-medium`. Hồ Claude của Antigravity rất nhỏ (30/12/2026: khoảng 7 phút chạy Opus + Sonnet hết sạch hạn mức 5 giờ và 50% tuần), chỉ dùng cho việc nhỏ mà Gemini làm hỏng.
+
+Agent chết giữa chừng (exit 3 = hết hạn mức): lấy `conversation_id` trong `.agy/<task>.json` rồi giao lại với model khác: `bash scripts/dispatch.sh <task> <model> <conversation_id> "lời nhắn"`. Máy khác không có `.agy/` thì giao mới, agent đọc `handoff/<task>.md` để nối tiếp.

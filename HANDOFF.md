@@ -5,8 +5,8 @@ Cập nhật: 2026-12-30. Quy trình ở `AGENTS.md`; chi tiết từng task ở
 | Task | Trạng thái | Model | Ghi chú |
 |---|---|---|---|
 | core-p1 | ACCEPTED trừ phần đang vá | Gemini Carbon High | Sandbox qua thử đối kháng; normalizer và shield còn lỗ hổng |
-| core-p1-fix | Vòng 1 ACCEPTED, vòng 2 DOING | claude-sonnet-5-5-high | 141 test pass và qua thử đối kháng; vòng 2: số thập phân `{,}`, khoảng số, 4 nhóm lách theo ý nghĩa |
-| core-p2 | DOING | claude-opus-5-5-high | |
+| core-p1-fix | Vòng 1 ACCEPTED, vòng 2 DOING | gemini-4-carbon-medium | 141 test pass và qua thử đối kháng; vòng 2: số thập phân `{,}`, khoảng số, 4 nhóm lách theo ý nghĩa |
+| core-p2 | DOING, nối tiếp | gemini-4-carbon-high | Opus dừng vì hết hạn mức; đã có clock, state_machine, tts base+mock, adapters/stage; chưa có test |
 | distill-p1 | DOING | gemini-4-carbon-high | |
 | distill-p2, distill-p3, core-p3, core-p4, distill-p4 | TODO | | theo thứ tự này; chưa có brief |
 
