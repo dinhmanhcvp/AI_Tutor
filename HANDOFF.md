@@ -5,9 +5,9 @@ Cập nhật: 2026-12-30. Quy trình ở `AGENTS.md`; chi tiết từng task ở
 | Task | Trạng thái | Model | Ghi chú |
 |---|---|---|---|
 | core-p1 | ACCEPTED trừ phần đang vá | Gemini Carbon High | Sandbox qua thử đối kháng; normalizer và shield còn lỗ hổng |
-| core-p1-fix | Vòng 1 ACCEPTED, vòng 2 DOING | gemini-4-carbon-medium | 141 test pass và qua thử đối kháng; vòng 2: số thập phân `{,}`, khoảng số, 4 nhóm lách theo ý nghĩa |
-| core-p2 | DOING, nối tiếp | gemini-4-carbon-high | Opus dừng vì hết hạn mức; đã có clock, state_machine, tts base+mock, adapters/stage; chưa có test |
-| distill-p1 | DOING | gemini-4-carbon-high | |
+| core-p1-fix | Vòng 2 CHƯA nghiệm thu, tạm dừng | gemini-4-carbon-medium | Mã đã qua phép thử đối kháng; còn thiếu test cho vòng 2. Hội thoại 37f88cdc-ce44-43f3-863c-fb5425f9261a |
+| core-p2 | DOING | gemini-4-carbon-high | Còn stream_harness, run_simulation, 4 file test. Hội thoại 7e42b310-69f6-45e1-b951-97eba282f3e8 |
+| distill-p1 | Tạm dừng, gate FAIL | gemini-4-carbon-high | Đủ mã, 18/19 test pass. Hỏng: test_1fps_video_sampling_from_higher_fps_mp4 chỉ ra 1 keyframe (5.0s) thay vì 2; tìm xem lỗi ở bộ lọc hay ở test, không sửa số mong đợi cho khớp. Hội thoại a0656c9f-52ef-4677-b489-e258fd5077f6 |
 | distill-p2 | TODO, có brief | gemini-4-carbon-high | Chờ distill-p1 được nghiệm thu |
 | distill-p3, distill-p4 | TODO | | Chưa có brief |
 | core-p3, core-p4 | TODO | | Chỉ làm sau khi chưng cất xong |
@@ -21,3 +21,6 @@ Cập nhật: 2026-12-30. Quy trình ở `AGENTS.md`; chi tiết từng task ở
 - Ổ C chỉ còn 12 GB trống.
 - Video thử `distillation/workspace/raw/l4oL90D7-ac.mp4` (chỉ có trên máy này): 94 phút, 1152x720, AV1. Webcam ở góc dưới phải, khoảng `960,430,1152,720`; thanh công cụ trên cùng `0,0,1152,85` cũng phải loại trừ. Trang đề CUỘN lên xuống, nên keyframe và `newly_written_latex` phải chịu được cuộn trang. Tên giáo viên và thương hiệu in ngay trên đề (watermark, chân trang, đầu mỗi câu), nên khử danh tính phải chạy cả trên chữ OCR.
 - Máy không có `ffprobe`, chỉ có `ffmpeg`.
+- 30/12/2026 19:57: hết hạn mức 5 giờ của Antigravity ở cả hai hồ. Gemini có lại lúc 00:13, Claude lúc 00:36 ngày 31/12. Ba agent chạy song song ngốn khoảng 65% hạn mức 5 giờ trong 25 phút: lần sau chạy tối đa 2 agent, làm distill-p1 trước.
+- Mã chưa nghiệm thu chỉ nằm trên máy này, chưa có trên GitHub.
+- Giọng đọc (Core Phase 4): chủ dự án muốn dùng VieNeu-TTS. Đề xuất bản v3 Turbo (Apache-2.0, chạy tại chỗ, 48 kHz, có giọng dựng sẵn) làm giọng chính, Edge-TTS dự phòng. Không nhân bản giọng giáo viên. Bản v4 chỉ có qua API; bản 0.3B-q4-gguf ghi giấy phép phi thương mại. Chưa thử trên máy này. Nhận giọng nói (ASR) vẫn cần Whisper/PhoWhisper.
