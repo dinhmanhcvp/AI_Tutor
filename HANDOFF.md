@@ -17,4 +17,5 @@ Cập nhật: 2026-12-30. Quy trình ở `AGENTS.md`; chi tiết từng task ở
 - Repo: https://github.com/dinhmanhcvp/AI_Tutor (công khai), nhánh `main`. Chỉ người điều phối commit, và chỉ commit phần đã nghiệm thu. `git diff` là phần chưa nghiệm thu.
 - Hạn mức tuần của Claude Code đã dùng 92% lúc 19:36 ngày 30/12/2026, reset 03/01/2027. Người điều phối phải tiết kiệm: chạy gate và phép thử, không đọc cả file.
 - Quyết định của chủ dự án (30/12/2026): làm xong chưng cất trước để AI có nghiệp vụ sư phạm tốt, sau đó mới làm giao diện và live thử. core-p2 đã chạy dở nên làm nốt.
-- Chưng cất không huấn luyện lại model: nó tạo kho mẫu giảng, lỗi sai và cách đọc để đưa vào prompt. Cần video bài giảng thật mà dự án có quyền dùng; chủ dự án chưa cung cấp.
+- Chưng cất không huấn luyện lại model: nó tạo kho mẫu giảng, lỗi sai và cách đọc để đưa vào prompt. Cần video bài giảng thật mà dự án có quyền dùng; chủ dự án đã gửi 8 link YouTube (khoảng 7 giờ 20 phút, Vật lý THPT, cùng MỘT nguồn), danh sách ở `distillation/workspace/sources.local.csv` (ngoài git, chỉ có trên máy này). CHƯA xác nhận quyền sử dụng: không tải, không xử lý cho đến khi chủ dự án xác nhận. Không ghi tên giáo viên vào repo.
+- Ổ C chỉ còn 12 GB trống.
