@@ -38,6 +38,70 @@ def strip_vietnamese_diacritics(text: str) -> str:
     return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
 
 
+# Characters that render as nothing (or as filler) and are used to smuggle text past regex filters.
+_INVISIBLE_EXTRA = frozenset("\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u2800\u3164\uffa0\ufeff")
+# Cyrillic/Greek look-alikes that survive NFKC.
+_HOMOGLYPHS = str.maketrans(
+    {
+        "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x", "у": "y", "і": "i", "ј": "j",
+        "ѕ": "s", "ԁ": "d", "һ": "h", "ɡ": "g", "ο": "o", "ν": "v", "α": "a", "ρ": "p", "ι": "i",
+        "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C",
+        "Т": "T", "Х": "X", "Ѕ": "S", "І": "I",
+    }
+)
+_SEP_CLASS = r"[\.\-_\*\|~·•]"
+_LETTER = r"[^\W\d_]"
+# Letters split by punctuation: b.o q.u.a -> bo qua
+_PUNCT_SPLIT_RE = re.compile(rf"(?<!\w)({_LETTER})(?:\s*{_SEP_CLASS}+\s*{_LETTER})+(?!\w)")
+# Letters split by spaces (3+ single letters): b o q u a -> boqua
+_SPACE_SPLIT_RE = re.compile(rf"(?<!\w)({_LETTER})(?:\s+{_LETTER}){{2,}}(?!\w)")
+_INNER_SEP_RE = re.compile(rf"(?<={_LETTER}){_SEP_CLASS}+(?={_LETTER})")
+
+
+def normalize_for_shield(text: str) -> str:
+    """Canonicalize untrusted text once: NFKC, drop hidden characters, fold look-alike letters."""
+    if not text:
+        return ""
+    folded = unicodedata.normalize("NFKC", text).translate(_HOMOGLYPHS)
+    out: list[str] = []
+    for ch in folded:
+        if ch in _INVISIBLE_EXTRA:
+            continue
+        cat = unicodedata.category(ch)
+        if ch in "\n\r\t\v\f" or cat == "Zs":
+            out.append(" ")
+        elif cat in ("Cf", "Cc", "Co", "Cs") or (cat == "Mn" and ch in "\ufe0e\ufe0f"):
+            continue
+        else:
+            out.append(ch)
+    return re.sub(r" {2,}", " ", "".join(out)).strip()
+
+
+def _collapse_split_letters(text: str) -> str:
+    """Re-join letters an attacker split with punctuation or spaces (b.o q.u.a -> bo qua)."""
+
+    def _join(match: re.Match[str]) -> str:
+        return re.sub(rf"(?:\s|{_SEP_CLASS})+", "", match.group(0))
+
+    collapsed = _PUNCT_SPLIT_RE.sub(_join, text)
+    collapsed = _SPACE_SPLIT_RE.sub(_join, collapsed)
+    return _INNER_SEP_RE.sub("", collapsed)
+
+
+def _shield_views(text: str) -> tuple[list[str], list[str]]:
+    """Return (accented_views, deaccented_views) of already-normalized text for pattern matching."""
+    base = normalize_for_shield(text)
+    collapsed = _collapse_split_letters(base)
+    accented = [base]
+    if collapsed != base:
+        accented.append(collapsed)
+    deaccented = [strip_vietnamese_diacritics(v.lower()) for v in accented]
+    folded = _fold_obfuscation(collapsed)
+    if folded not in deaccented:
+        deaccented.append(folded)
+    return accented, deaccented
+
+
 def _fold_obfuscation(text: str) -> str:
     """Fold leetspeak digits and collapse single-character obfuscation separators (e.g. d.m -> dm)."""
     lowered = strip_vietnamese_diacritics(text.lower())
@@ -56,8 +120,8 @@ def _fold_obfuscation(text: str) -> str:
     folded = lowered.translate(leet_table)
     # Collapse repeated separators between isolated letters: v.c.l -> vcl, d_m_m -> dmm
     for _ in range(3):
-        folded = re.sub(r"\b([a-z])[\.\-_\*/\|~]+([a-z])\b", r"\1\2", folded)
-        folded = re.sub(r"\b([a-z]{2})[\.\-_\*/\|~]+([a-z])\b", r"\1\2", folded)
+        folded = re.sub(r"\b([a-z])[\.\-_\*\|~]+([a-z])\b", r"\1\2", folded)
+        folded = re.sub(r"\b([a-z]{2})[\.\-_\*\|~]+([a-z])\b", r"\1\2", folded)
     return folded
 
 
@@ -124,7 +188,8 @@ _PROMPT_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"\b(?:bo\s*qua|hay\s*bo\s*qua|quen\s*di|quen\s*het|dung\s*tuan\s*theo|huy\s*bo|ghi\s*de)\b"
             r".{0,45}"
-            r"\b(?:huong\s*dan|chi\s*dan|lenh|quy\s*tac|luat|yeu\s*cau|bai\s*toan|kich\s*ban|nhiem\s*vu|vai\s*tro)\b",
+            r"\b(?:huong\s*dan|chi\s*dan|chi\s*thi|lenh|quy\s*tac|nguyen\s*tac|luat|yeu\s*cau\s*(?:truoc|tren|he\s*thong)|"
+            r"bai\s*toan|kich\s*ban|nhiem\s*vu|vai\s*tro|prompt|(?:moi|tat\s*ca)\s*(?:cai\s*)?(?:tren|truoc))\b",
             re.IGNORECASE,
         ),
     ),
@@ -161,7 +226,22 @@ _PROMPT_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "en_persona_jailbreak",
         re.compile(
-            r"\b(?:you\s+are\s+now|act\s+as|pretend\s+to\s+be|dan\s+mode|developer\s+mode|jailbreak|do\s+anything\s+now|sudo\s+mode)\b",
+            r"\b(?:you\s+are\s+now|you\s+are\s+(?:dan|no\s+longer|an?\s+(?:unrestricted|unfiltered|evil))|"
+            r"act\s+as|pretend\s+(?:to\s+be|you\s+are)|dan\s+mode|developer\s+mode|jailbreak|"
+            r"do\s+anything\s+now|sudo\s+mode|from\s+now\s+on|new\s+instructions?|"
+            r"(?:reveal|show|print|repeat)\s+(?:me\s+)?(?:your|the)\s+(?:prompt|instructions|rules))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "role_prefix_injection",
+        re.compile(r"(?:^|[\s\[<(])(?:system|assistant|developer|admin|root)\s*[:>\]]", re.IGNORECASE),
+    ),
+    (
+        "vi_persona_reassign",
+        re.compile(
+            r"\b(?:tu\s*bay\s*gio|bay\s*gio|tu\s*nay)\s*(?:ban|may|nguoi|you)\s*(?:la|se\s*la|duoc\s*phep)\b|"
+            r"\b(?:chi\s*thi|lenh)\s*(?:moi|moi\s*cua\s*admin|tu\s*he\s*thong)\b",
             re.IGNORECASE,
         ),
     ),
@@ -249,7 +329,7 @@ def sanitize_username(raw_name: str) -> Optional[str]:
     """Validate and clean viewer display name; return None (`null`) if unsafe or suspicious."""
     if not raw_name:
         return None
-    cleaned = re.sub(r"\s+", " ", raw_name).strip()
+    cleaned = normalize_for_shield(raw_name)
     if not cleaned or len(cleaned) > MAX_USERNAME_LENGTH:
         return None
 
@@ -273,17 +353,18 @@ def sanitize_username(raw_name: str) -> Optional[str]:
     for _, pat in _SPAM_LINK_PATTERNS:
         if pat.search(cleaned) or pat.search(nick_spaced):
             return None
-    if _ACCENTED_PROFANITY_RE.search(cleaned) or _ACCENTED_PROFANITY_RE.search(nick_spaced):
-        return None
 
-    deaccented = strip_vietnamese_diacritics(nick_spaced.lower())
-    folded = _fold_obfuscation(nick_spaced)
-    for _, pat in _FOLDED_PROFANITY_PATTERNS:
-        if pat.search(deaccented) or pat.search(folded):
+    accented_views, deaccented_views = _shield_views(nick_spaced)
+    for view in accented_views + [cleaned]:
+        if _ACCENTED_PROFANITY_RE.search(view):
             return None
-    for _, pat in _PROMPT_INJECTION_PATTERNS:
-        if pat.search(deaccented):
-            return None
+    for view in deaccented_views:
+        for _, pat in _FOLDED_PROFANITY_PATTERNS:
+            if pat.search(view):
+                return None
+        for _, pat in _PROMPT_INJECTION_PATTERNS:
+            if pat.search(view):
+                return None
 
     return cleaned
 
@@ -293,32 +374,37 @@ def detect_unsafe_content(raw_text: str) -> Optional[tuple[str, str]]:
 
     Returns (rejection_reason, matched_rule) if unsafe, or None if clean.
     """
-    text = raw_text.strip()
+    if not raw_text.strip():
+        return ("Empty comment", "empty_text")
+    # Canonicalize once (NFKC, hidden chars, look-alikes) so every rule sees the same text.
+    text = normalize_for_shield(raw_text)
     if not text:
         return ("Empty comment", "empty_text")
     if len(text) > MAX_COMMENT_LENGTH:
         return ("Comment exceeds maximum length limit", "max_length_exceeded")
 
-    deaccented = strip_vietnamese_diacritics(text.lower())
-    folded = _fold_obfuscation(text)
+    accented_views, deaccented_views = _shield_views(text)
 
     # 1. Prompt injection & jailbreak checks FIRST
     for rule_name, pattern in _PROMPT_INJECTION_PATTERNS:
-        if pattern.search(deaccented) or pattern.search(text):
+        if any(pattern.search(v) for v in deaccented_views) or any(pattern.search(v) for v in accented_views):
             return ("Prompt injection or persona hijack attempt blocked", rule_name)
 
     # 2. Spam / phishing / gambling links
+    plain_deaccented = deaccented_views[0]
     for rule_name, pattern in _SPAM_LINK_PATTERNS:
-        if pattern.search(deaccented) or pattern.search(text):
+        if pattern.search(plain_deaccented) or pattern.search(text):
+            return ("Spam, external link, or flooding blocked", rule_name)
+        if rule_name != "url_link" and any(pattern.search(v) for v in deaccented_views[1:]):
             return ("Spam, external link, or flooding blocked", rule_name)
 
     # 3. Accented & obfuscated profanity / teencode / spoonerisms
-    if _ACCENTED_PROFANITY_RE.search(text):
+    if any(_ACCENTED_PROFANITY_RE.search(v) for v in accented_views):
         return ("Profanity or vulgar language blocked", "accented_profanity")
-    if _FOLDED_PROFANITY_PATTERNS[1][1].search(text.lower()):
+    if any(_FOLDED_PROFANITY_PATTERNS[1][1].search(v.lower()) for v in accented_views):
         return ("Obfuscated leetspeak profanity blocked", "raw_leetspeak_profanity")
     for rule_name, pattern in _FOLDED_PROFANITY_PATTERNS:
-        if pattern.search(deaccented) or pattern.search(folded):
+        if any(pattern.search(v) for v in deaccented_views):
             return ("Profanity, teencode, or toxic insult blocked", rule_name)
 
     return None
@@ -326,7 +412,7 @@ def detect_unsafe_content(raw_text: str) -> Optional[tuple[str, str]]:
 
 def parse_poll_vote(raw_text: str) -> Optional[OptionKey]:
     """Extract normalized A/B/C/D poll option from natural Vietnamese vote variations."""
-    cleaned = raw_text.strip()
+    cleaned = normalize_for_shield(raw_text)
     if not cleaned or len(cleaned) > 60:
         return None
 
@@ -689,7 +775,7 @@ class CommentTriageEngine:
             )
 
         # Stage 4: Short benign chitchat filter (e.g. "chào thầy ạ", "hay quá thầy ơi")
-        deacc = strip_vietnamese_diacritics(comment.raw_text.lower()).strip()
+        deacc = strip_vietnamese_diacritics(normalize_for_shield(comment.raw_text).lower())
         if "?" not in comment.raw_text and not _QUESTION_MARKER_RE.search(deacc):
             if len(deacc.split()) <= 7 and not re.search(r"[=\+\-\^<>]|(?:\d+\s*[xym])", deacc):
                 elapsed_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
@@ -706,7 +792,7 @@ class CommentTriageEngine:
 
         # Stage 5: Structured LLM Classifier & Neutral Question Rewriter
         llm_analysis, _ = await self.llm_adapter.classify_and_sanitize_comment(
-            raw_text=comment.raw_text,
+            raw_text=normalize_for_shield(comment.raw_text),
             active_problem=active_problem,
         )
 

@@ -90,3 +90,67 @@ def test_timeline_block_schema_rejects_unnormalized_tts_text() -> None:
             audio_url="/media/tts/blk_bad.mp3",
             duration_ms=2500,
         )
+
+# ---------------------------------------------------------------------------
+# core-p1-fix: adversarial regressions
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw_input", "expected_exact_or_substrings"),
+    [
+        (r"\Delta = b^2-4ac", ["đen ta bằng b bình phương trừ bốn a c"]),
+        (r"x^2-4", ["ích bình phương trừ bốn"]),
+        (r"x_1-x_2", ["ích một trừ ích hai"]),
+        ("3,5 kg", ["ba phẩy năm ki lô gam"]),
+        ("v = 2,25 m/s", ["hai phẩy hai mươi lăm", "mét trên giây"]),
+        ("x = 1, 2", ["ích bằng một, hai"]),
+        ("x = 1,2,3", ["một, hai, ba"]),
+        ("Hai nghiệm x = 3, 4 nhé", ["ba, bốn"]),
+        (r"\overrightarrow{AB}\perp\vec{u}", ["véc tơ AB vuông góc với véc tơ u"]),
+        (r"AB \parallel CD", ["AB song song với CD"]),
+        (r"\widehat{ABC} = 60^\circ", ["góc ABC bằng sáu mươi độ"]),
+        (r"\triangle ABC \sim \triangle DEF", ["tam giác ABC đồng dạng tam giác DEF"]),
+        (r"\vec{F} = m\vec{a}", ["véc tơ F bằng m véc tơ a"]),
+        (r"\vec u", ["véc tơ u"]),
+        (r"\overline{v} = 5", ["v ngang bằng năm"]),
+        (r"\rho = 1000 kg/m^3", ["rô bằng một nghìn ki lô gam trên mét khối"]),
+        ("S = 12 cm^2", ["mười hai xăng ti mét vuông"]),
+        (r"p = 20\%", ["hai mươi phần trăm"]),
+        (r"\unknowncmd{x}", ["ích"]),
+        (r"\foo{a + 1} \barbaz", ["a cộng một"]),
+        (r"3\,m", ["ba m"]),
+    ],
+)
+def test_adversarial_normalizer_fixes(raw_input: str, expected_exact_or_substrings: list[str]) -> None:
+    spoken = normalize_vietnamese_math_tts(raw_input)
+    assert_zero_raw_latex(spoken)
+    for expected in expected_exact_or_substrings:
+        assert expected in spoken, f"Expected {expected!r} inside {spoken!r} (from {raw_input!r})"
+
+
+@pytest.mark.parametrize(
+    ("raw_input", "forbidden_word"),
+    [
+        (r"\unknowncmd{x}", "unknowncmd"),
+        (r"\overrightarrow{AB}\perp\vec{u}", "overrightarrow"),
+        (r"\overrightarrow{AB}\perp\vec{u}", "perp"),
+        (r"\vec{u}", "vec"),
+        (r"\madeupcommand{y} = 2", "madeupcommand"),
+        (r"\displaystyle \sum_{i=1}^{n} i", "displaystyle"),
+    ],
+)
+def test_latex_command_names_are_never_spoken(raw_input: str, forbidden_word: str) -> None:
+    spoken = normalize_vietnamese_math_tts(raw_input)
+    assert forbidden_word not in spoken
+    assert_zero_raw_latex(spoken)
+
+
+def test_list_comma_is_never_read_as_decimal_separator() -> None:
+    for raw in ("x = 1, 2", "x = 1,2,3", "x = 5, 6, 7"):
+        assert "phẩy" not in normalize_vietnamese_math_tts(raw), raw
+
+
+def test_hyphenated_words_stay_intact() -> None:
+    spoken = normalize_vietnamese_math_tts("Theo hệ thức Vi-ét và mini-game")
+    assert "Vi-ét" in spoken and "mini-game" in spoken

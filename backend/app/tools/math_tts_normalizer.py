@@ -77,7 +77,7 @@ def int_to_vietnamese(n: int) -> str:
 
 def number_str_to_vietnamese(raw: str) -> str:
     """Convert an integer or decimal string (e.g. '12', '3.14') into Vietnamese words."""
-    cleaned = raw.strip()
+    cleaned = raw.strip().replace(",", ".")
     if "." in cleaned:
         int_part, dec_part = cleaned.split(".", 1)
         left = int_to_vietnamese(int(int_part)) if int_part else "không"
@@ -152,7 +152,9 @@ _TEXT_ABBREVIATIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bA/B/C/D\b"), "A, B, C hoặc D"),
 )
 
-_PHYSICS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+_LENGTH_UNITS: dict[str, str] = {"km": "ki lô mét", "cm": "xăng ti mét", "mm": "mi li mét"}
+
+_PHYSICS_PATTERNS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], ...] = (
     (re.compile(r"(?<![A-Za-zÀ-ỹ])km/h(?![A-Za-zÀ-ỹ])"), " ki lô mét trên giờ "),
     (
         re.compile(r"(?<![A-Za-zÀ-ỹ])cm/s\s*\^\s*\{?\s*2\s*\}?(?![A-Za-zÀ-ỹ0-9])"),
@@ -184,6 +186,19 @@ _PHYSICS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![A-Za-zÀ-ỹ])Hz(?![A-Za-zÀ-ỹ])"), " héc "),
     (re.compile(r"\\mu\s*(?:\\text\{F\}|F)(?![A-Za-zÀ-ỹ0-9])"), " mi cờ rô pha ra "),
     (re.compile(r"\\mu\s*(?:\\text\{m\}|m)(?![A-Za-zÀ-ỹ0-9])"), " mi cờ rô mét "),
+    (
+        re.compile(r"(?<![A-Za-zÀ-ỹ])(km|cm|mm)\s*\^\s*\{?\s*([23])\s*\}?(?![A-Za-zÀ-ỹ0-9])"),
+        lambda m: (
+            f" {_LENGTH_UNITS[m.group(1)]} {'vuông' if m.group(2) == '2' else 'khối'} "
+        ),
+    ),
+    (re.compile(r"(?<![A-Za-zÀ-ỹ])kg(?![A-Za-zÀ-ỹ0-9])"), " ki lô gam "),
+    (re.compile(r"(?<![A-Za-zÀ-ỹ])mg(?![A-Za-zÀ-ỹ0-9])"), " mi li gam "),
+    (re.compile(r"(?<![A-Za-zÀ-ỹ])km(?![A-Za-zÀ-ỹ0-9])"), " ki lô mét "),
+    (re.compile(r"(?<![A-Za-zÀ-ỹ])cm(?![A-Za-zÀ-ỹ0-9])"), " xăng ti mét "),
+    (re.compile(r"(?<![A-Za-zÀ-ỹ])mm(?![A-Za-zÀ-ỹ0-9])"), " mi li mét "),
+    (re.compile(r"(?<![A-Za-zÀ-ỹ])kW(?![A-Za-zÀ-ỹ0-9])"), " ki lô oát "),
+    (re.compile(r"(?<![A-Za-zÀ-ỹ])kJ(?![A-Za-zÀ-ỹ0-9])"), " ki lô jun "),
 )
 
 _LATEX_SYMBOL_MAP: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -252,8 +267,100 @@ _LATEX_SYMBOL_MAP: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\\ln(?![A-Za-z])"), " lô ga rít tự nhiên "),
     (re.compile(r"\\log(?![A-Za-z])"), " lô ga rít "),
     (re.compile(r"\\lim(?![A-Za-z])"), " lim "),
-    (re.compile(r"\\(?:quad|qquad|,|;|!)(?![A-Za-z])"), " "),
+    (re.compile(r"\\(?:quad|qquad)(?![A-Za-z])"), " "),
+    (re.compile(r"\\[,;!: ]"), " "),
+    (re.compile(r"\\%|%"), " phần trăm "),
+    (re.compile(r"\\(?:perp|bot)(?![A-Za-z])|⊥"), " vuông góc với "),
+    (re.compile(r"\\parallel(?![A-Za-z])|∥"), " song song với "),
+    (re.compile(r"\\angle(?![A-Za-z])|∠"), " góc "),
+    (re.compile(r"\\triangle(?![A-Za-z])|△"), " tam giác "),
+    (re.compile(r"\\cong(?![A-Za-z])|≅"), " bằng nhau "),
+    (re.compile(r"\\sim(?![A-Za-z])|∼"), " đồng dạng "),
+    (re.compile(r"\\propto(?![A-Za-z])"), " tỉ lệ với "),
+    (re.compile(r"\\because(?![A-Za-z])"), " vì "),
+    (re.compile(r"\\(?:therefore|implies)(?![A-Za-z])"), ", suy ra "),
+    (re.compile(r"\\iff(?![A-Za-z])"), ", tương đương "),
+    (re.compile(r"\\(?:subseteq|subsetneq)(?![A-Za-z])"), " là tập con của "),
+    (re.compile(r"\\(?:supset|supseteq)(?![A-Za-z])"), " chứa "),
+    (re.compile(r"\\setminus(?![A-Za-z])"), " trừ "),
+    (re.compile(r"\\(?:land|wedge)(?![A-Za-z])"), " và "),
+    (re.compile(r"\\(?:lor|vee)(?![A-Za-z])"), " hoặc "),
+    (re.compile(r"\\(?:neg|lnot)(?![A-Za-z])"), " không "),
+    (re.compile(r"\\mid(?![A-Za-z])"), " sao cho "),
+    (re.compile(r"\\(?:ldots|cdots|dots|vdots|ddots)(?![A-Za-z])"), " và cứ thế "),
+    (re.compile(r"\\prime(?![A-Za-z])"), " phẩy "),
+    (re.compile(r"\\circ(?![A-Za-z])"), " hợp với "),
+    (re.compile(r"\\partial(?![A-Za-z])"), " đạo hàm riêng "),
+    (re.compile(r"\\nabla(?![A-Za-z])"), " na bla "),
+    (re.compile(r"\\(?:sum)(?![A-Za-z])|∑"), " tổng "),
+    (re.compile(r"\\(?:prod)(?![A-Za-z])"), " tích "),
+    (re.compile(r"\\int(?![A-Za-z])|∫"), " tích phân "),
+    (re.compile(r"\\rho(?![A-Za-z])"), " rô "),
+    (re.compile(r"\\[Ss]igma(?![A-Za-z])"), " xích ma "),
+    (re.compile(r"\\tau(?![A-Za-z])"), " tau "),
+    (re.compile(r"\\eta(?![A-Za-z])"), " ê ta "),
+    (re.compile(r"\\(?:varepsilon|epsilon)(?![A-Za-z])"), " ép xi lon "),
+    (re.compile(r"\\delta(?![A-Za-z])"), " đen ta "),
+    (re.compile(r"\\nu(?![A-Za-z])"), " nuy "),
+    (re.compile(r"\\[Pp]si(?![A-Za-z])"), " xi "),
+    (re.compile(r"\\Phi(?![A-Za-z])"), " phi "),
+    (re.compile(r"\\kappa(?![A-Za-z])"), " ka pa "),
+    (re.compile(r"\\xi(?![A-Za-z])"), " xi "),
+    (re.compile(r"\\arcsin(?![A-Za-z])"), " ác sin "),
+    (re.compile(r"\\arccos(?![A-Za-z])"), " ác cốt "),
+    (re.compile(r"\\arctan(?![A-Za-z])"), " ác tan "),
+    (re.compile(r"\\sec(?![A-Za-z])"), " sếch "),
+    (re.compile(r"\\csc(?![A-Za-z])"), " cô sếch "),
+    (re.compile(r"\\max(?![A-Za-z])"), " lớn nhất "),
+    (re.compile(r"\\min(?![A-Za-z])"), " nhỏ nhất "),
+    (re.compile(r"\\gcd(?![A-Za-z])"), " ước chung lớn nhất "),
+    (re.compile(r"\\det(?![A-Za-z])"), " định thức "),
+    (re.compile(r"\\exp(?![A-Za-z])"), " mũ của số ê "),
+    (re.compile(r"\\[\|]"), " "),
+    (re.compile(r"[⇒]"), ", suy ra "),
+    (re.compile(r"[⇔]"), ", tương đương "),
+    (re.compile(r"√"), " căn bậc hai của "),
+    (re.compile(r"[·×]"), " nhân "),
+    (re.compile(r"÷"), " chia "),
+    (re.compile(r"∪"), " hợp "),
+    (re.compile(r"∩"), " giao "),
+    (re.compile(r"⊂"), " là tập con của "),
+    (re.compile(r"~"), " "),
 )
+
+_ACCENT_CMD_RE = re.compile(
+    r"\\(vec|overrightarrow|overleftarrow|widehat|hat|overline|bar|dot|ddot|widetilde|tilde)\b"
+)
+_ACCENT_PREFIX: dict[str, str] = {
+    "vec": "véc tơ ",
+    "overrightarrow": "véc tơ ",
+    "overleftarrow": "véc tơ ",
+    "widehat": "góc ",
+    "hat": "góc ",
+}
+_ACCENT_SUFFIX: dict[str, str] = {
+    "overline": " ngang",
+    "bar": " ngang",
+    "dot": " chấm",
+    "ddot": " hai chấm",
+    "widetilde": " ngã",
+    "tilde": " ngã",
+}
+_NOOP_CMD_RE = re.compile(
+    r"\\(?:displaystyle|textstyle|scriptstyle|limits|nolimits|bigl|bigr|Bigl|Bigr|biggl|biggr|"
+    r"Biggl|Biggr|bigg|Bigg|big|Big|middle|hfill|noindent|centering)(?![A-Za-z])"
+    r"|\\hspace\*?\{[^{}]*\}"
+)
+_PASSTHROUGH_CMD_RE = re.compile(
+    r"\\(?:text|mathrm|textbf|textit|mathbf|textrm|textsf|textnormal|mbox|mathit|mathsf|mathcal|"
+    r"mathscr|mathfrak|operatorname|boxed|underline|bm|boldsymbol|emph)\b"
+)
+
+_THOUSANDS_COMMA_RE = re.compile(r"(?<![\d,.])\d{1,3}(?:,\d{3}){2,}(?!\d|,\d)")
+# Decimal comma (`3,5`). Lists with spaces (`1, 2`), chained lists (`1,2,3`) and
+# point coordinates (`A(1,2)`) are left alone.
+_DECIMAL_COMMA_RE = re.compile(r"(?<![\d,.])(?<![A-Za-z]\()(\d+),(\d+)(?!\d|,\d)")
+_NON_VAR_LETTER_RUNS: frozenset[str] = frozenset({"st", "nd", "rd", "th", "pm", "am", "ml", "mol"})
 
 _BLACKBOARD_SETS: dict[str, str] = {
     "R": "tập số thực",
@@ -279,10 +386,14 @@ class VietnameseMathTTSNormalizer:
         s = re.sub(r"\$(.*?)\$", r" \1 ", s, flags=re.DOTALL)
         s = s.replace(r"\(", " ").replace(r"\)", " ")
         s = s.replace(r"\[", " ").replace(r"\]", " ")
+        s = s.replace("\u2212", "-").replace("²", "^2").replace("³", "^3")
+        s = _THOUSANDS_COMMA_RE.sub(lambda m: m.group(0).replace(",", ""), s)
+        s = _DECIMAL_COMMA_RE.sub(r"\1.\2", s)
 
         # 2. Remove \left and \right sizing directives before structural parsing
         s = re.sub(r"\\(?:left|right)\s*([()\[\]|.])", r"\1", s)
         s = re.sub(r"\\(?:left|right)(?=\\\{|\\\})", "", s)
+        s = _NOOP_CMD_RE.sub(" ", s)
 
         # 3. Expand \begin{cases}...\end{cases}
         s = re.sub(
@@ -294,7 +405,7 @@ class VietnameseMathTTSNormalizer:
 
         # 4. Expand physics units early before `/` and `^` are split
         for pattern, replacement in _PHYSICS_PATTERNS:
-            s = pattern.sub(replacement, s)
+            s = pattern.sub(replacement, s)  # type: ignore[arg-type]
 
         # 5. Expand abbreviations
         for pattern, replacement in _TEXT_ABBREVIATIONS:
@@ -356,8 +467,26 @@ class VietnameseMathTTSNormalizer:
         for _ in range(15):
             changed = False
 
-            # \text{...}, \mathrm{...}, \textbf{...}, \textit{...}
-            cmd_match = re.search(r"\\(?:text|mathrm|textbf|textit|mathbf)\b", s)
+            # \vec{u}, \overrightarrow{AB}, \widehat{ABC}, \overline{x}, ...
+            acc_match = _ACCENT_CMD_RE.search(s)
+            if acc_match:
+                name = acc_match.group(1)
+                acc_ext = _extract_braced(s, acc_match.end())
+                acc_end = acc_match.end()
+                if acc_ext is not None:
+                    acc_inner, acc_end = acc_ext
+                else:
+                    bare_acc = re.match(r"\s*([A-Za-z0-9])", s[acc_end:])
+                    acc_inner = bare_acc.group(1) if bare_acc else ""
+                    acc_end += bare_acc.end() if bare_acc else 0
+                prefix = _ACCENT_PREFIX.get(name, "")
+                suffix = _ACCENT_SUFFIX.get(name, "")
+                s = s[: acc_match.start()] + f" {prefix}{acc_inner}{suffix} " + s[acc_end:]
+                changed = True
+                continue
+
+            # \text{...}, \mathrm{...}, \textbf{...}, \textit{...}, \mathcal{...}, ...
+            cmd_match = _PASSTHROUGH_CMD_RE.search(s)
             if cmd_match:
                 extracted = _extract_braced(s, cmd_match.end())
                 if extracted is not None:
@@ -558,6 +687,15 @@ class VietnameseMathTTSNormalizer:
             s,
         )
         # Adjacent variables x1x2 or x_1 x_2 already expanded, handle xy or mx in algebra: 2mx -> hai m ích
+        # Digit + 2-3 variable letters: 4ac -> bốn a c (units were already expanded earlier)
+        def _digits_then_vars(m: re.Match[str]) -> str:
+            letters = m.group(2)
+            if letters in _NON_VAR_LETTER_RUNS:
+                return m.group(0)
+            spoken = " ".join(self._speak_single_var(ch) for ch in letters)
+            return f"{number_str_to_vietnamese(m.group(1))} {spoken}"
+
+        s = re.sub(r"(?<![A-Za-zÀ-ỹ0-9.])(\d+)([a-z]{2,3})\b", _digits_then_vars, s)
         s = re.sub(
             r"(?<![A-Za-zÀ-ỹ0-9])(\d+)m\s*x\b",
             lambda m: f"{number_str_to_vietnamese(m.group(1))} m ích",
@@ -591,9 +729,13 @@ class VietnameseMathTTSNormalizer:
         # Binary minus: do NOT touch lexical hyphens inside multi-letter words (e.g. Vi-ét, mini-game, 1:1)
         # Replace `-` when surrounded by spaces OR adjacent to numbers / math variable "ích" / single-letter vars / parens
         s = re.sub(r"\s+-\s+", " trừ ", s)
+        # Left operand may also be a spoken power/subscript ("bình phương", "mũ n", "một"): b^2-4ac
         s = re.sub(
-            r"(\d|\)|\bích\b|\b[yzmnabckt]\b)\s*-\s*(\d|\(|\bích\b|\b[yzmnabckt]\b)",
-            r"\1 trừ \2",
+            r"(\d|\)|\bích\b|\b[yzmnabckt]\b|bình phương|\bmũ \w+|"
+            r"\b(?:không|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)\b)"
+            r"\s*-\s*(?=\d|\(|\bích\b|\b[yzmnabckt]\b|"
+            r"\b(?:không|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)\b)",
+            r"\1 trừ ",
             s,
         )
 
@@ -604,7 +746,7 @@ class VietnameseMathTTSNormalizer:
     def _purge_residual_latex(self, text: str) -> str:
         s = text
         # Strip any unknown \command while keeping readable letters if meaningful
-        s = re.sub(r"\\([A-Za-z]+)", r" \1 ", s)
+        s = re.sub(r"\\[A-Za-z]+", " ", s)
         s = s.replace("\\", " ")
         s = s.replace("$", " ")
         s = s.replace("^", " mũ ")
@@ -614,6 +756,7 @@ class VietnameseMathTTSNormalizer:
         # Normalize spaces and punctuation
         s = re.sub(r"\s+", " ", s).strip()
         s = re.sub(r"\s+([,.;:?!])", r"\1", s)
+        s = re.sub(r"(?<=[^\s,]),(?=[^\s,])", ", ", s)
         s = re.sub(r",\s*,+", ",", s)
         s = re.sub(r"^,\s*", "", s)
         return s
