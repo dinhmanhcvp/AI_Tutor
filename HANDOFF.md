@@ -8,9 +8,13 @@ Cập nhật: 2026-12-30. Quy trình ở `AGENTS.md`; chi tiết từng task ở
 | core-p1-fix | Vòng 1 ACCEPTED, vòng 2 DOING | gemini-4-carbon-medium | 141 test pass và qua thử đối kháng; vòng 2: số thập phân `{,}`, khoảng số, 4 nhóm lách theo ý nghĩa |
 | core-p2 | DOING, nối tiếp | gemini-4-carbon-high | Opus dừng vì hết hạn mức; đã có clock, state_machine, tts base+mock, adapters/stage; chưa có test |
 | distill-p1 | DOING | gemini-4-carbon-high | |
-| distill-p2, distill-p3, core-p3, core-p4, distill-p4 | TODO | | theo thứ tự này; chưa có brief |
+| distill-p2 | TODO, có brief | gemini-4-carbon-high | Chờ distill-p1 được nghiệm thu |
+| distill-p3, distill-p4 | TODO | | Chưa có brief |
+| core-p3, core-p4 | TODO | | Chỉ làm sau khi chưng cất xong |
 
 ## Điều cần biết
 - Máy này: RTX 3050 Ti, 4 GB VRAM, không phải 12 GB như spec.
 - Repo: https://github.com/dinhmanhcvp/AI_Tutor (công khai), nhánh `main`. Chỉ người điều phối commit, và chỉ commit phần đã nghiệm thu. `git diff` là phần chưa nghiệm thu.
 - Hạn mức tuần của Claude Code đã dùng 92% lúc 19:36 ngày 30/12/2026, reset 03/01/2027. Người điều phối phải tiết kiệm: chạy gate và phép thử, không đọc cả file.
+- Quyết định của chủ dự án (30/12/2026): làm xong chưng cất trước để AI có nghiệp vụ sư phạm tốt, sau đó mới làm giao diện và live thử. core-p2 đã chạy dở nên làm nốt.
+- Chưng cất không huấn luyện lại model: nó tạo kho mẫu giảng, lỗi sai và cách đọc để đưa vào prompt. Cần video bài giảng thật mà dự án có quyền dùng; chủ dự án chưa cung cấp.
