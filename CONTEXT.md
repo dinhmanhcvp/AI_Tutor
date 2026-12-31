@@ -150,7 +150,7 @@ python distillation/evals/run_distill_evals.py
 | **Core Tutor** | Phase 2 | StreamDirectorFSM, AudioChoreographer, Verifier/Tutor Agents, MockChatSimulator + Integration Test | `[ ] Chưa bắt đầu` | — |
 | **Core Tutor** | Phase 3 | FastAPI WS Hub + Next.js `/stage` (OBS), `/studio` (Control), `/check` (Funnel) | `[ ] Chưa bắt đầu` | — |
 | **Core Tutor** | Phase 4 | Live Adapters (YT/TTS/LLM), Post-Session Artifacts, `run_evals.py`, OBS README | `[ ] Chưa bắt đầu` | — |
-| **Distillation** | Phase 1 | Schemas, SQLite Checkpoint, FFmpeg Ingest, ASR+Prosody, ROI/SSIM Keyframe + Tests | `[ ] Chưa bắt đầu` | — |
+| **Distillation** | Phase 1 | Schemas, SQLite Checkpoint, FFmpeg Ingest, ASR+Prosody, ROI/SSIM Keyframe + Tests | `[x] Hoàn tất` | 32 test PASS, đã thử trên clip thật |
 | **Distillation** | Phase 2 | Alignment, Deictic Resolver, Pedagogy Extraction, SymPy Gate & De-id Guard + Tests | `[ ] Chưa bắt đầu` | — |
 | **Distillation** | Phase 3 | ChromaDB Indexer, Graph/Lexicon Merger, Typer CLI, Backend Bridge + Synthetic E2E Test | `[ ] Chưa bắt đầu` | — |
 | **Distillation** | Phase 4 | Real Adapters (`faster-whisper`, Vision OCR, LLM), `run_distill_evals.py`, Batch README | `[ ] Chưa bắt đầu` | — |

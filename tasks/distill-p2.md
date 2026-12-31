@@ -14,3 +14,8 @@ Phạm vi được sửa: chỉ `distillation/**`. Dùng lại `backend/app/tool
 `test_audio_visual_alignment.py`, `test_sympy_verification_gate.py` (3 case trong spec, thêm: đính chính sai vẫn bị chặn, đính chính ở giây 31 không được tính), `test_deid_and_copyright.py` (thêm biến thể viết lách và tên viết không dấu). Mock không được nhận biết dữ liệu test để trả đúng đáp án.
 
 Nghiệm thu: `python scripts/gate.py` PASS.
+
+## Biết trước từ video thật (nghiệm thu distill-p1)
+- Tên giáo viên và thương hiệu in ngay trong đề, đầu mỗi câu và chân trang, nên có cả trong chữ OCR: khử danh tính phải chạy trên OCR, LaTeX và lời giảng như nhau. Không viết tên thật vào mã, test hay handoff.
+- Keyframe có thể chụp khi giáo viên đang viết dở; phần còn lại xuất hiện ở keyframe sau. Công thức cụt không được coi là bước sai hay bước đúng.
+- Trang đề cuộn lên xuống nên cùng một bài xuất hiện lại ở nhiều keyframe: không tạo tài sản trùng.
