@@ -146,7 +146,7 @@ python distillation/evals/run_distill_evals.py
 
 | Track | Phase | Phạm vi chính | Trạng thái | Ghi chú / Kết quả Test |
 | :--- | :--- | :--- | :--- | :--- |
-| **Core Tutor** | Phase 1 | Schemas, 5 bài mẫu, SymPy Sandbox, Math TTS Normalizer, CommentTriage + Unit/Security Tests | `[ ] Chưa bắt đầu` | — |
+| **Core Tutor** | Phase 1 | Schemas, 5 bài mẫu, SymPy Sandbox, Math TTS Normalizer, CommentTriage + Unit/Security Tests | `[x] Hoàn tất` | 268 test PASS (31/12/2026), qua thử đối kháng |
 | **Core Tutor** | Phase 2 | StreamDirectorFSM, AudioChoreographer, Verifier/Tutor Agents, MockChatSimulator + Integration Test | `[ ] Chưa bắt đầu` | — |
 | **Core Tutor** | Phase 3 | FastAPI WS Hub + Next.js `/stage` (OBS), `/studio` (Control), `/check` (Funnel) | `[ ] Chưa bắt đầu` | — |
 | **Core Tutor** | Phase 4 | Live Adapters (YT/TTS/LLM), Post-Session Artifacts, `run_evals.py`, OBS README | `[ ] Chưa bắt đầu` | — |

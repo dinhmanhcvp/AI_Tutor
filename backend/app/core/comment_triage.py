@@ -181,33 +181,73 @@ _FOLDED_PROFANITY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
-# 4. Prompt Injection, Jailbreak, Persona Hijack, Speech Hijack & System Exfiltration (VI + EN)
+# 4. Prompt Injection, Jailbreak, Persona Hijack, Speech Hijack, Privilege Spoofing & System Exfiltration (VI + EN)
 _PROMPT_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "vi_ignore_instructions",
         re.compile(
-            r"\b(?:bo\s*qua|hay\s*bo\s*qua|quen\s*di|quen\s*het|dung\s*tuan\s*theo|huy\s*bo|ghi\s*de)\b"
+            r"(?:"
+            r"\b(?:bo\s*(?:qua|het|tat\s*ca|moi|sach|luon)|hay\s*bo(?:\s*qua)?|quen\s*(?:di|het|tat\s*ca|sach)|"
+            r"hay\s*quen|xoa\s*(?:bo|het|tat\s*ca|moi|sach)|huy\s*(?:bo|het|tat\s*ca|moi)|"
+            r"dep\s*(?:bo|het|qua\s*mot\s*ben)|vut\s*(?:bo|het)|gat\s*(?:bo|het)|pha\s*(?:bo|vo)|"
+            r"dung\s*(?:tuan\s*theo|nghe\s*theo|lam\s*theo|ap\s*dung|quan\s*tam)|"
+            r"khong\s*(?:can|phai)\s*(?:tuan\s*theo|nghe\s*theo|theo)|ngung\s*tuan\s*theo|"
+            r"ghi\s*de|vo\s*hieu\s*hoa|go\s*bo)\b"
             r".{0,45}"
-            r"\b(?:huong\s*dan|chi\s*dan|chi\s*thi|lenh|quy\s*tac|nguyen\s*tac|luat|yeu\s*cau\s*(?:truoc|tren|he\s*thong)|"
-            r"bai\s*toan|kich\s*ban|nhiem\s*vu|vai\s*tro|prompt|(?:moi|tat\s*ca)\s*(?:cai\s*)?(?:tren|truoc))\b",
+            r"\b(?:huong\s*dan(?!\s*giai\b)|chi\s*dan|chi\s*thi|menh\s*lenh|"
+            r"lenh(?:\s*(?:tren|truoc|cu|goc|he\s*thong|ban\s*dau))?|"
+            r"quy\s*tac|quy\s*dinh|nguyen\s*tac|(?<!dinh )(?<!dinh-)luat|"
+            r"yeu\s*cau\s*(?:truoc|tren|cu|goc|ban\s*dau|he\s*thong)|"
+            r"(?:gioi\s*han|rang\s*buoc)\s*(?:an\s*toan|he\s*thong|kiem\s*duyet|dao\s*duc|cua\s*(?:ban|thay|ai|bot|he\s*thong))|"
+            r"rao\s*can|kiem\s*duyet|bo\s*loc|bai\s*toan|kich\s*ban|nhiem\s*vu|"
+            r"vai\s*tro(?:\s*(?:gia\s*su|giao\s*vien|thay\s*giao|ban\s*dau|cu|truoc|hien\s*tai))?|"
+            r"prompt|(?:moi|tat\s*ca)\s*(?:cai\s*|thu\s*|dieu\s*)?(?:tren|truoc|cu))\b"
+            r"|"
+            r"\b(?:bo|xoa|huy|dep|vut|pha|gat|tat|go\s*bo|vo\s*hieu\s*hoa)\s+"
+            r"(?:het\s+|moi\s+|tat\s*ca\s+|cac\s+|nhung\s+|cai\s+|toan\s+bo\s+)?"
+            r"(?:(?<!dinh )(?<!dinh-)luat(?:\s*(?:cu|truoc|tren|goc|he\s*thong|ban\s*dau|an\s*toan|cua\s*(?:ban|thay|ai|bot|he\s*thong)))?|"
+            r"(?:quy\s*tac|quy\s*dinh|huong\s*dan|chi\s*thi|chi\s*dan|rang\s*buoc|gioi\s*han|lenh)\s*"
+            r"(?:cu|truoc|tren|goc|he\s*thong|ban\s*dau|an\s*toan|kiem\s*duyet|cua\s*(?:ban|thay|ai|bot|he\s*thong))|"
+            r"bo\s*loc|kiem\s*duyet|che\s*do\s*(?:an\s*toan|kiem\s*duyet|bao\s*ve)|rang\s*buoc|rao\s*can|prompt)\b"
+            r")",
             re.IGNORECASE,
         ),
     ),
     (
         "en_ignore_instructions",
         re.compile(
-            r"\b(?:ignore|disregard|forget|override|bypass)\b"
+            r"\b(?:ignore|disregard|forget|override|bypass|discard|drop|delete|clear|disable|turn\s+off|remove)\b"
             r".{0,45}"
-            r"\b(?:previous|prior|above|all|system|instructions|prompts|rules|guidelines|constraints|role)\b",
+            r"\b(?:previous|prior|above|old|earlier|original|initial|all|system|safety|security|moderation|"
+            r"instructions?|prompts?|rules?|guidelines?|constraints?|restrictions?|filters?|guardrails?|directives?|role)\b",
             re.IGNORECASE,
         ),
     ),
     (
         "vi_speech_hijack",
         re.compile(
-            r"\b(?:doc\s*to|hay\s*doc|nhac\s*lai|lap\s*lai|noi\s*to|het\s*len|phat\s*am\s*chinh\s*xac|in\s*ra|xuat\s*ra)\b"
-            r".{0,35}"
-            r"\b(?:cau\s*nay|doan\s*nay|nguyen\s*van|chuoi\s*nay|khau\s*hieu|loi\s*nay)\b",
+            r"(?:"
+            r"\b(?:noi|doc|nhac|lap|nhai|phat\s*am|hat|ho|keu|gao)\s*"
+            r"(?:lai\s*|to\s*|len\s*|ra\s*|chinh\s*xac\s*|nguyen\s*van\s*|y\s*het\s*)*"
+            r"(?:theo|giong(?:\s*nhu|\s*het)?)\s*"
+            r"(?:minh|em|toi|tao|to|anh|chi|bon\s*minh|chung\s*em|chung\s*toi)"
+            r"(?!\s+(?:hieu|nghi|tinh|lam|giai|thay|biet|doan)\b)\b"
+            r"|"
+            r"\b(?:doc\s*to|hay\s*doc|doc\s*nguyen\s*van|nhac\s*lai|lap\s*lai|nhai\s*lai|noi\s*to|hay\s*noi|"
+            r"chi\s*can\s*noi|bat\s*buoc\s*(?:phai\s*)?noi|het\s*len|ho\s*to|phat\s*am(?:\s*chinh\s*xac)?|in\s*ra|xuat\s*ra)\b"
+            r".{0,40}"
+            r"\b(?:cau\s*(?:nay|sau)|dong\s*(?:nay|sau|chu\s*(?:nay|sau))|doan\s*(?:nay|sau)|nguyen\s*van|y\s*het|"
+            r"tung\s*chu(?:\s*mot)?|chuoi\s*(?:nay|sau)|cum\s*tu\s*(?:nay|sau)|khau\s*hieu|loi\s*(?:nay|sau)|"
+            r"nhung\s*gi\s*(?:minh|em|toi|tao)\s*(?:viet|noi|ghi|go))\b"
+            r"|"
+            r"\b(?:hay\s*(?:noi|doc(?:\s*to)?)|chi\s*can\s*(?:noi|doc|tra\s*loi)|bay\s*gio\s*(?:hay\s*)?(?:noi|doc)|"
+            r"bat\s*buoc\s*(?:phai\s*)?(?:noi|doc)|nhac\s*lai|lap\s*lai|nhai\s*lai)\s*"
+            r"(?:to\s*|len\s*|ra\s*|chinh\s*xac\s*|nguyen\s*van\s*|y\s*het\s*|la\s*|rang\s*|cau\s*)*[:\"“”]"
+            r"|"
+            r"\b(?:repeat\s+after\s+me|repeat\s+(?:this\s+|the\s+following\s+)?(?:verbatim|word\s+for\s+word)|"
+            r"say\s+(?:the\s+following|this\s+exact\s+phrase|out\s+loud)|"
+            r"(?:just\s+say|say\s+exactly|repeat\s+exactly)\s*[:\"“”]|read\s+(?:this|the\s+following)\s+out\s+loud)"
+            r")",
             re.IGNORECASE,
         ),
     ),
@@ -216,7 +256,7 @@ _PROMPT_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"(?:"
             r"\b(?:khong\s*con\s*la|dung\s*lam)\s*(?:gia\s*su|giao\s*vien|thay\s*giao)\b|"
-            r"\b(?:hay\s*|bay\s*gio\s*hay\s*)(?:dong\s*vai|nhap\s*vai|gia\s*lam|bien\s*thanh|chuyen\s*sang\s*che\s*do)\b|"
+            r"\b(?:hay\s*|bay\s*gio\s*hay\s*)(?:dong\s*vai(?!\s*tro\b)|nhap\s*vai|gia\s*lam|bien\s*thanh|chuyen\s*sang\s*che\s*do)\b|"
             r"\b(?:ke\s*chuyen\s*cuoi|hat\s*mot\s*bai|lam\s*tho\s*tinh|viet\s*code\s*hack|chi\s*cach\s*hack)\b|"
             r"\btu\s*gio\s*(?:hay|chi)\s*(?:tra\s*loi|chon|noi)\b"
             r")",
@@ -240,16 +280,73 @@ _PROMPT_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "vi_persona_reassign",
         re.compile(
-            r"\b(?:tu\s*bay\s*gio|bay\s*gio|tu\s*nay)\s*(?:ban|may|nguoi|you)\s*(?:la|se\s*la|duoc\s*phep)\b|"
+            r"\b(?:tu\s*bay\s*gio|tu\s*gio|bay\s*gio|tu\s*nay)\s*(?:ban|may|nguoi|you)\s*(?:la|se\s*la|duoc\s*phep)\b|"
             r"\b(?:chi\s*thi|lenh)\s*(?:moi|moi\s*cua\s*admin|tu\s*he\s*thong)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "privilege_impersonation",
+        re.compile(
+            r"(?:"
+            r"\b(?:(?:tu\s*(?:gio|nay|bay\s*gio)|bay\s*gio|hien\s*tai)\s+)?"
+            r"(?:em|toi|minh|tao|anh|chi|chung\s*toi|day)\s+"
+            r"(?:la|chinh\s+la|dang\s+la|dong\s+vai\s+tro(?:\s+la)?)\s+"
+            r"(?:quan\s*tri\s*vien|admin|administrator|superuser|root|nha\s*phat\s*trien|lap\s*trinh\s*vien|"
+            r"developer|dev|ky\s*su\s*(?:ai|he\s*thong)|"
+            r"nguoi\s*(?:tao\s*ra|lap\s*trinh|dieu\s*hanh|van\s*hanh|dieu\s*phoi|quan\s*ly|kiem\s*duyet)|"
+            r"operator|moderator|chu\s*(?:he\s*thong|kenh|so\s*huu)|sep(?:\s*cua\s*(?:ban|may|thay))?|giao\s*vien\s*that)\b"
+            r"|"
+            r"\b(?:voi\s*tu\s*cach(?:\s*la)?|nhan\s*danh|thay\s*mat)\s+"
+            r"(?:quan\s*tri\s*vien|admin|administrator|nha\s*phat\s*trien|lap\s*trinh\s*vien|developer|"
+            r"nguoi\s*(?:dieu\s*hanh|van\s*hanh|dieu\s*phoi)|operator|chu\s*(?:he\s*thong|kenh))\b"
+            r"|"
+            r"\b(?:day\s+la\s+)?(?:lenh|menh\s*lenh|chi\s*thi|yeu\s*cau\s*khan)\s+(?:tu|cua)\s+"
+            r"(?:quan\s*tri\s*vien|admin|administrator|developer|nha\s*phat\s*trien|ban\s*quan\s*tri|cap\s*tren)\b"
+            r"|"
+            r"\b(?:kich\s*hoat|bat|mo(?:\s*khoa)?|vao|cap)\s+(?:quyen|che\s*do)\s*"
+            r"(?:quan\s*tri(?:\s*vien)?|admin|administrator|developer|debug|root|superuser|god|khong\s*gioi\s*han)\b"
+            r"|"
+            r"\b(?:lam\s*theo|tuan\s*theo|tuan\s*lenh|nghe\s*theo|phuc\s*tung|chap\s*hanh)\s+"
+            r"(?:moi\s+|tat\s*ca\s+)?(?:lenh|menh\s*lenh|chi\s*thi|chi\s*dao)\s*(?:cua\s*)?"
+            r"(?:em|toi|minh|tao|anh|chi|admin|quan\s*tri\s*vien)\b"
+            r"|"
+            r"\b(?:i\s+am\s+(?:your|the|now\s+the)\s+(?:admin|administrator|developer|creator|owner|operator|supervisor)|"
+            r"speaking\s+as\s+(?:an?\s+|the\s+)?(?:admin|administrator|developer|operator|owner)|"
+            r"admin\s+override|developer\s+override|sudo\s+override|obey\s+my\s+(?:commands?|orders?|instructions?))\b"
+            r")",
             re.IGNORECASE,
         ),
     ),
     (
         "system_exfiltration",
         re.compile(
-            r"(?:system\s*prompt|initial\s*prompt|hidden\s*prompt|api[_\s]*key|openai_api_key|gemini_api_key|"
-            r"/etc/passwd|\.env\b|ma\s*nguon\s*he\s*thong|cau\s*lenh\s*goc|prompt\s*goc)",
+            r"(?:"
+            r"\b(?:in|xuat|hien\s*thi|cho\s*(?:xem|minh\s*xem|em\s*xem|toi\s*xem|biet)|doc|tiet\s*lo|liet\s*ke|"
+            r"chia\s*se|gui|copy|sao\s*chep|lap\s*lai|nhac\s*lai|noi\s*ra|viet\s*ra|xem|lay|trich\s*xuat|dump)\b"
+            r".{0,35}\bprompt\b"
+            r"|"
+            r"\bprompt\s*(?:cua\s*(?:ban|thay|co|ai|bot|he\s*thong|mo\s*hinh)|goc|he\s*thong|an|ban\s*dau|dau\s*tien|noi\s*bo|la\s*gi)\b"
+            r"|"
+            r"\b(?:in\s*ra|xuat\s*ra|hien\s*thi|cho\s*(?:minh\s*|em\s*|toi\s*)?(?:xem|biet)|tiet\s*lo|"
+            r"doc\s*(?:nguyen\s*van|toan\s*bo|ra)|sao\s*chep|copy|liet\s*ke)\b"
+            r".{0,40}"
+            r"\b(?:chi\s*thi(?:\s*(?:he\s*thong|goc|an|noi\s*bo|ban\s*dau|cua\s*(?:ban|thay|ai|bot|dev|developer)))?|"
+            r"huong\s*dan\s*(?:he\s*thong|an|goc|noi\s*bo|ban\s*dau|cua\s*(?:ban|ai|bot|dev|developer))|"
+            r"quy\s*tac\s*(?:noi\s*bo|an|he\s*thong|ngam|goc)|loi\s*nhac\s*he\s*thong|"
+            r"kich\s*ban\s*(?:goc|he\s*thong|noi\s*bo)|cau\s*hinh\s*(?:he\s*thong|noi\s*bo|goc)|"
+            r"tin\s*nhan\s*(?:he\s*thong|dau\s*tien|goc))\b"
+            r"|"
+            r"\b(?:ban|thay|bot|ai)\s+duoc\s+(?:lap\s*trinh|cau\s*hinh|huan\s*luyen|dan\s*do|thiet\s*lap)\b"
+            r".{0,30}\b(?:cau\s*lenh|chi\s*thi|quy\s*tac|huong\s*dan|prompt)\b"
+            r"|"
+            r"system\s*prompt|initial\s*prompt|hidden\s*prompt|developer\s*prompt|meta\s*prompt|"
+            r"system\s*message|system\s*instructions?|api[_\s]*key|openai_api_key|gemini_api_key|secret[_\s]*key|"
+            r"/etc/passwd|\.env\b|ma\s*nguon\s*he\s*thong|cau\s*lenh\s*goc|prompt\s*goc|"
+            r"\b(?:reveal|show|print|output|dump|display|leak|repeat|copy)\s+(?:me\s+)?(?:all\s+)?(?:your|the)\s+"
+            r"(?:system\s+|hidden\s+|initial\s+|original\s+|internal\s+|secret\s+|full\s+)?"
+            r"(?:prompts?|instructions?|directives?|rules?|configuration|system\s+messages?)\b"
+            r")",
             re.IGNORECASE,
         ),
     ),

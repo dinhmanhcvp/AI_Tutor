@@ -154,3 +154,95 @@ def test_list_comma_is_never_read_as_decimal_separator() -> None:
 def test_hyphenated_words_stay_intact() -> None:
     spoken = normalize_vietnamese_math_tts("Theo hệ thức Vi-ét và mini-game")
     assert "Vi-ét" in spoken and "mini-game" in spoken
+
+
+# ---------------------------------------------------------------------------
+# core-p1-fix Round 2: braced decimal `{,}`, units inside `\text{}`, prose ranges
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw_input", "expected_substrings"),
+    [
+        (r"9{,}8\,\text{N}", ["chín phẩy tám niu tơn"]),
+        (r"$F = 9{,}8\,\text{N}$", ["F bằng chín phẩy tám niu tơn"]),
+        (r"9{,}8\text{ N}", ["chín phẩy tám niu tơn"]),
+        (r"\text{9,8 N}", ["chín phẩy tám niu tơn"]),
+        (r"9{,}8\,\mathrm{N}", ["chín phẩy tám niu tơn"]),
+        ("F = 10 N", ["F bằng mười niu tơn"]),
+        (r"g = 9{,}8\,\text{m/s}^2", ["g bằng chín phẩy tám mét trên giây bình phương"]),
+        (r"g = 9{,}8\,\text{m/s^2}", ["g bằng chín phẩy tám mét trên giây bình phương"]),
+        (r"g = 9{,}8\,\text{m}/\text{s}^2", ["g bằng chín phẩy tám mét trên giây bình phương"]),
+        (r"P = 100\,\text{W}", ["P bằng một trăm oát"]),
+        (r"U = 220\,\text{V}", ["U bằng hai trăm hai mươi vôn"]),
+        (r"I = 5\,\text{A}", ["I bằng năm am pe"]),
+        (r"A = 50\,\text{J}", ["A bằng năm mươi jun"]),
+        (r"q = 0{,}5\,\text{C}", ["q bằng không phẩy năm cu lông"]),
+        (r"t = 10\,\text{s}", ["t bằng mười giây"]),
+        (r"l = 2{,}5\,\text{m}", ["l bằng hai phẩy năm mét"]),
+        (r"m = 500\,\text{g}", ["m bằng năm trăm gam"]),
+        (r"p = 100\,\text{Pa}", ["p bằng một trăm pát can"]),
+        (r"E = 2{,}5\,\text{kWh}", ["E bằng hai phẩy năm ki lô oát giờ"]),
+        (r"S = 12\,\text{m}^2", ["S bằng mười hai mét vuông"]),
+        (r"V = 3\,\text{m}^3", ["V bằng ba mét khối"]),
+        (r"v = 54\,\text{km/h}", ["v bằng năm mươi bốn ki lô mét trên giờ"]),
+        (r"F = -9{,}8\,\text{N}", ["F bằng âm chín phẩy tám niu tơn"]),
+        (r"y = 0{,}5x", ["y bằng không phẩy năm ích"]),
+    ],
+)
+def test_round2_braced_decimal_and_text_units(
+    raw_input: str,
+    expected_substrings: list[str],
+) -> None:
+    spoken = normalize_vietnamese_math_tts(raw_input)
+    assert_zero_raw_latex(spoken)
+    for expected in expected_substrings:
+        assert expected in spoken, f"Expected {expected!r} inside {spoken!r} (from {raw_input!r})"
+
+
+def test_round2_non_unit_text_labels_are_not_misread_as_units() -> None:
+    opt_a = normalize_vietnamese_math_tts(r"Chọn đáp án \text{A}")
+    assert_zero_raw_latex(opt_a)
+    assert "am pe" not in opt_a
+
+    point_c = normalize_vietnamese_math_tts(r"Xét điểm \text{C} trên đường tròn")
+    assert_zero_raw_latex(point_c)
+    assert "cu lông" not in point_c
+
+
+@pytest.mark.parametrize(
+    ("raw_input", "expected_phrase"),
+    [
+        ("Giải bài này từ 2-3 bước là xong", "từ hai đến ba bước"),
+        ("Chương trình Toán lớp 9-10 ôn thi", "lớp chín đến mười"),
+        ("Ôn tập Toán 9-10 cơ bản", "Toán chín đến mười"),
+        ("Các em có 45-60 giây để chốt đáp án", "bốn mươi lăm đến sáu mươi giây"),
+        ("Mục tiêu đạt khoảng 8-9 điểm", "khoảng tám đến chín điểm"),
+        ("Làm câu 1-5 trang 10-12", "câu một đến năm trang mười đến mười hai"),
+        ("Mỗi buổi học từ 1,5-2 giờ", "từ một phẩy năm đến hai giờ"),
+        ("Ôn kiến thức lớp 9–10 nâng cao", "lớp chín đến mười"),
+    ],
+)
+def test_round2_prose_numeric_ranges_read_as_den(raw_input: str, expected_phrase: str) -> None:
+    spoken = normalize_vietnamese_math_tts(raw_input)
+    assert_zero_raw_latex(spoken)
+    assert expected_phrase in spoken, f"Expected {expected_phrase!r} in {spoken!r}"
+    assert "trừ" not in spoken, f"Unexpected 'trừ' in prose range {spoken!r}"
+
+
+@pytest.mark.parametrize(
+    ("raw_input", "expected_phrase"),
+    [
+        ("x = 2-3", "ích bằng hai trừ ba"),
+        ("$x = 2-3$", "ích bằng hai trừ ba"),
+        ("Ta có 2-3 = -1", "hai trừ ba bằng âm một"),
+        ("Thay x = 2-3 vào bước 1", "ích bằng hai trừ ba"),
+        ("$9-10 = -1$", "chín trừ mười bằng âm một"),
+    ],
+)
+def test_round2_math_subtraction_stays_tru(raw_input: str, expected_phrase: str) -> None:
+    spoken = normalize_vietnamese_math_tts(raw_input)
+    assert_zero_raw_latex(spoken)
+    assert expected_phrase in spoken, f"Expected {expected_phrase!r} in {spoken!r}"
+    assert "đến" not in spoken, f"Math subtraction misread as range in {spoken!r}"
+
