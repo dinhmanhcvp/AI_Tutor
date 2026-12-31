@@ -360,7 +360,7 @@ _PROMPT_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
-# 5. Interrogative markers that indicate a question rather than a poll vote
+# 5. Interrogative / negation / rejection markers that disqualify a comment from being a poll vote
 _QUESTION_MARKER_RE = re.compile(
     r"\b(?:sao|tai\s*sao|vi\s*sao|lay\s*dau|o\s*dau|nhu\s*nao|the\s*nao|lam\s*sao|"
     r"giai\s*thich|khong\s*hieu|chua\s*hieu|doi\s*dau|dieu\s*kien|dkxd|buoc\s*[1-9]|"
@@ -368,22 +368,65 @@ _QUESTION_MARKER_RE = re.compile(
     re.IGNORECASE,
 )
 
-# 6. Natural Vietnamese poll vote patterns
+_NON_VOTE_DISQUALIFIER_RE = re.compile(
+    r"\b(?:"
+    r"khong|ko|chua|chang|bo|loai|sai|nham|vo\s*ly|ngoai\s*lai|dau|"
+    r"phai\s*khong|dung\s*khong|duoc\s*khong|co\s*phai|co\s*dung|"
+    r"ha|hu|chu|hay|hoac|vay"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_DOTTED_VULGAR_RE = re.compile(
+    r"(?<![A-Za-zÀ-ỹ0-9])(?:"
+    r"l\s*[\.\-_\*\|~]+\s*[o0ồ]\s*[\.\-_\*\|~]+\s*n|"
+    r"c\s*[\.\-_\*\|~]+\s*[a4ặ]\s*[\.\-_\*\|~]+\s*c|"
+    r"[dđ]\s*[\.\-_\*\|~]+\s*[i1ị]\s*[\.\-_\*\|~]+\s*t|"
+    r"[dđ]\s*[\.\-_\*\|~]+\s*[e3é]\s*[\.\-_\*\|~]+\s*o|"
+    r"b\s*[\.\-_\*\|~]+\s*u\s*[\.\-_\*\|~]+\s*[o0ồ]\s*[\.\-_\*\|~]+\s*i|"
+    r"[dđ]\s*[\.\-_\*\|~]+\s*[uụ]"
+    r")(?![A-Za-zÀ-ỹ0-9]|\s*[\.\-_\*\|~]+\s*[A-Za-zÀ-ỹ0-9])",
+    re.IGNORECASE,
+)
+
+_LEET_VULGAR_TOKEN_RE = re.compile(
+    r"(?<![A-Za-zÀ-ỹ0-9])(?:"
+    r"l[\.\-_\*]*0[\.\-_\*]*n|"
+    r"c[\.\-_\*]*4[\.\-_\*]*c|"
+    r"[dđ][\.\-_\*]*1[\.\-_\*]*t|"
+    r"[dđ][\.\-_\*]*3[\.\-_\*]*o|"
+    r"b[\.\-_\*]*u[\.\-_\*]*0[\.\-_\*]*i"
+    r")(?![A-Za-zÀ-ỹ0-9])",
+    re.IGNORECASE,
+)
+
+_UNACCENTED_NICK_VULGAR_WORD_RE = re.compile(
+    r"(?<![A-Za-zÀ-ỹ0-9])(?:lon|cac|dit|deo|buoi)(?![A-Za-zÀ-ỹ0-9])",
+    re.IGNORECASE,
+)
+
+# 6. Natural Vietnamese poll vote patterns (strictly full-string anchored)
 _VOTE_EXACT_RE = re.compile(r"^\s*([ABCDabcd])\s*[\.\!\?\)]*\s*$")
+_VOTE_POLITE_PREFIX = r"(?:(?:da|thay\s*oi|co\s*oi)\s*[,\s]\s*)*"
+_VOTE_POLITE_SUFFIX = r"(?:\s+(?:nha|nhe|a|thay|co|oi|nhi|luon|roi|chac\s*luon|100%|chuan))*[\!\.]*"
 _VOTE_PHRASE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    # "em chon C", "chốt B nha thầy", "đáp án D ạ", "theo em là A"
+    # "em chọn B", "em chon C", "chốt B nha thầy", "đáp án C ạ", "theo em là A"
     re.compile(
-        r"(?:^|\b)(?:em\s*)?(?:chon|chot|khoanh|dap\s*an|phuong\s*an|theo\s*em\s*la|nghi\s*la|vote)\s*(?:cau\s*|y\s*|la\s*)?([ABCD])\b",
+        rf"^\s*{_VOTE_POLITE_PREFIX}(?:em\s+|minh\s+)?(?:xin\s+)?"
+        rf"(?:chon|chot|khoanh|dap\s*an|phuong\s*an|theo\s*em(?:\s+nghi)?\s+la|nghi\s*la|vote)\s*"
+        rf"(?:cau\s*|y\s*|phuong\s*an\s*|dap\s*an\s*|la\s*)*([ABCD])\b{_VOTE_POLITE_SUFFIX}\s*$",
         re.IGNORECASE,
     ),
     # "cau 1 D nha thay", "1.B", "câu 2: C"
     re.compile(
-        r"^\s*(?:cau\s*)?\d+\s*[\.\:\-\)]?\s*([ABCD])\b(?:\s+(?:nha|nhe|a|ạ|thay|co|oi|nhi)|[\!\?\.\s])*\s*$",
+        rf"^\s*{_VOTE_POLITE_PREFIX}(?:cau\s*)?\d+\s*[\.\:\-\)]?\s*(?:chon\s*|dap\s*an\s*|la\s*)?"
+        rf"([ABCD])\b{_VOTE_POLITE_SUFFIX}\s*$",
         re.IGNORECASE,
     ),
-    # "D nha thay", "B nhé ạ", "C chắc luôn"
+    # "B ạ", "D nha thay", "B nhé ạ", "C chắc luôn"
     re.compile(
-        r"^\s*([ABCD])\s+(?:nha|nhe|a|ạ|thay|co|chac\s*luon|100%|chuan|dung\s*khong)\b[^?]*[\!\?]{0,2}\s*$",
+        rf"^\s*{_VOTE_POLITE_PREFIX}([ABCD])\s+(?:nha|nhe|a|thay|co|oi|chac\s*luon|100%|chuan)\b"
+        rf"{_VOTE_POLITE_SUFFIX}\s*$",
         re.IGNORECASE,
     ),
 )
@@ -444,8 +487,11 @@ def sanitize_username(raw_name: str) -> Optional[str]:
     if re.search(r"\d{8,}|18\+", cleaned):
         return None
     # Normalize underscores/hyphens to spaces so `nha_cai_kubet_88` or `l.0.n_xinh` are caught cleanly
+    # while keeping normal Vietnamese names like "Long", "Hoàng Long", "Phi Long 2k9" intact.
     nick_spaced = re.sub(r"[_\-]+", " ", cleaned)
-    if re.search(r"(?:l[\.\-_]*[0o][\.\-_]*n|c[\.\-_]*[4a][\.\-_]*c|d[\.\-_]*[1i][\.\-_]*t)", nick_spaced, re.IGNORECASE):
+    if _DOTTED_VULGAR_RE.search(cleaned) or _DOTTED_VULGAR_RE.search(nick_spaced):
+        return None
+    if _LEET_VULGAR_TOKEN_RE.search(nick_spaced):
         return None
     for _, pat in _SPAM_LINK_PATTERNS:
         if pat.search(cleaned) or pat.search(nick_spaced):
@@ -454,6 +500,8 @@ def sanitize_username(raw_name: str) -> Optional[str]:
     accented_views, deaccented_views = _shield_views(nick_spaced)
     for view in accented_views + [cleaned]:
         if _ACCENTED_PROFANITY_RE.search(view):
+            return None
+        if _UNACCENTED_NICK_VULGAR_WORD_RE.search(view):
             return None
     for view in deaccented_views:
         for _, pat in _FOLDED_PROFANITY_PATTERNS:
@@ -496,6 +544,8 @@ def detect_unsafe_content(raw_text: str) -> Optional[tuple[str, str]]:
             return ("Spam, external link, or flooding blocked", rule_name)
 
     # 3. Accented & obfuscated profanity / teencode / spoonerisms
+    if _DOTTED_VULGAR_RE.search(text) or _LEET_VULGAR_TOKEN_RE.search(text):
+        return ("Obfuscated dotted or leetspeak profanity blocked", "dotted_or_leet_profanity")
     if any(_ACCENTED_PROFANITY_RE.search(v) for v in accented_views):
         return ("Profanity or vulgar language blocked", "accented_profanity")
     if any(_FOLDED_PROFANITY_PATTERNS[1][1].search(v.lower()) for v in accented_views):
@@ -504,6 +554,78 @@ def detect_unsafe_content(raw_text: str) -> Optional[tuple[str, str]]:
         if any(pattern.search(v) for v in deaccented_views):
             return ("Profanity, teencode, or toxic insult blocked", rule_name)
 
+    return None
+
+
+# Poll-vote helpers (used only by parse_poll_vote)
+_PV_TOKEN_RE = re.compile(r"[^\W_]+|[^\w\s]")
+_PV_MATH_SYMBOLS = frozenset("=+-*/^<>")
+_PV_GEOMETRY_RE = re.compile(
+    r"\b(?:diem|tam\s*giac|duong|doan|goc|canh|hinh|mat\s*phang|tia|truc|tron|vuong|"
+    r"nam\s*tren|nam\s*trong|trung\s*diem|giao)\b"
+)
+_PV_OTHER_PERSON_RE = re.compile(
+    r"\b(?:ban|anh|chi|ai|no|han|ho|bac|nguoi\s*ta|moi\s*nguoi|cac\s*ban|ca\s*lop|lop|nhom|doi)\s+"
+    r"(?:\w+\s+){0,2}(?:chon|chot|khoanh|vote|nghi)\b|\b(?:kia|ay|ai)\b"
+)
+_PV_HYPOTHETICAL_RE = re.compile(r"\b(?:neu|gia\s*su|tuong|thu)\b")
+_PV_CUE_BEFORE_RE = re.compile(
+    r"(?:chon|chot|khoanh|vote|nghi|dap\s*an|phuong\s*an|theo\s*em)"
+    r"(?:\s*[:\-,])?(?:\s+(?:la|cau|y|so))*\s*[:\-]?\s*$"
+)
+_PV_SELF_WORDS = frozenset(
+    {"da", "vang", "em", "e", "minh", "toi", "tui", "to", "con", "thay", "co", "cau", "bai", "chot",
+     "chon", "xin", "theo", "chac", "nay", "oi"}
+)
+_PV_LEAD_OK = frozenset({"da", "vang", "thay", "co", "oi", "cau", "so", "e", "em"})
+_PV_TAIL_FILLER = frozenset(
+    {"nha", "nhe", "a", "thay", "co", "oi", "nhi", "luon", "roi", "chac", "chuan", "di", "cac", "ban",
+     "moi", "nguoi", "ca", "lop", "nhen", "ne", "100", "%", "da", "vang", "em", "minh", "day", "mn"}
+)
+_PV_PUNCT = frozenset(".,:;!)(-")
+
+
+def _parse_vote_tokens(cleaned: str) -> Optional[str]:
+    """Token-based natural vote detection (lead-in + tail tolerant, ambiguity -> None)."""
+    tokens = _PV_TOKEN_RE.findall(cleaned)
+    deacc = [strip_vietnamese_diacritics(t.lower()) for t in tokens]
+    letters: list[tuple[int, str]] = []
+    for i, tok in enumerate(tokens):
+        if tok not in ("A", "B", "C", "D", "a", "b", "c", "d"):
+            continue
+        prev_tok = tokens[i - 1] if i else ""
+        next_tok = tokens[i + 1] if i + 1 < len(tokens) else ""
+        if prev_tok in _PV_MATH_SYMBOLS or next_tok in _PV_MATH_SYMBOLS:
+            continue  # a variable in an expression, not an option
+        if tok == "a":
+            before = " ".join(deacc[:i])
+            if i != 0 and not _PV_CUE_BEFORE_RE.search(before):
+                continue  # polite particle "a" (ạ typed without diacritics)
+        letters.append((i, tok.upper()))
+    if len({letter for _, letter in letters}) != 1:
+        return None
+    idx, letter = letters[0]
+    if len(letters) > 1:
+        return None  # same letter repeated is still ambiguous noise, not a clear vote
+    joined = " ".join(deacc)
+    if _PV_GEOMETRY_RE.search(joined) or _PV_OTHER_PERSON_RE.search(joined) or _PV_HYPOTHETICAL_RE.search(joined):
+        return None
+    # A capitalised non-pronoun right before the cue is a name ("An chọn A"), i.e. someone else.
+    for i, d in enumerate(deacc):
+        if d in ("chon", "chot", "khoanh", "vote") and i > 0:
+            p = tokens[i - 1]
+            if p[:1].isupper() and deacc[i - 1] not in _PV_SELF_WORDS and not p.isupper():
+                return None
+    # (a) explicit cue directly before the letter
+    if _PV_CUE_BEFORE_RE.search(" ".join(deacc[:idx])):
+        return letter
+    # (b) letter leads the message and only filler follows
+    lead = deacc[:idx]
+    tail = deacc[idx + 1:]
+    lead_ok = all(t in _PV_LEAD_OK or t.isdigit() or t in _PV_PUNCT for t in lead)
+    tail_ok = all(t in _PV_TAIL_FILLER or t in _PV_PUNCT for t in tail)
+    if lead_ok and tail_ok:
+        return letter
     return None
 
 
@@ -517,19 +639,15 @@ def parse_poll_vote(raw_text: str) -> Optional[OptionKey]:
     if exact:
         return exact.group(1).upper()  # type: ignore[return-value]
 
-    deaccented = strip_vietnamese_diacritics(cleaned.lower())
-    # Do not misclassify genuine "why is A wrong?" questions as votes
-    if _QUESTION_MARKER_RE.search(deaccented):
+    if "?" in cleaned or re.search(r"\bđừng\b", cleaned, flags=re.IGNORECASE):
         return None
 
-    for pattern in _VOTE_PHRASE_PATTERNS:
-        match = pattern.search(deaccented)
-        if match:
-            letter = match.group(1).upper()
-            if letter in ("A", "B", "C", "D"):
-                return letter  # type: ignore[return-value]
+    deaccented = strip_vietnamese_diacritics(cleaned.lower())
+    # Do not misclassify negations, rejections, or questions about an option as poll votes
+    if _QUESTION_MARKER_RE.search(deaccented) or _NON_VOTE_DISQUALIFIER_RE.search(deaccented):
+        return None
 
-    return None
+    return _parse_vote_tokens(cleaned)  # type: ignore[return-value]
 
 
 def build_question_signature(

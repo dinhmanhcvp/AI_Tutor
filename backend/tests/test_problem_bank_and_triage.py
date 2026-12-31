@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from app.core.comment_triage import CommentTriageEngine
+from app.core.comment_triage import CommentTriageEngine, parse_poll_vote
 from app.schemas.comment import RawChatComment
 from app.schemas.problem import ProblemBank
 from app.tools.math_tts_normalizer import FORBIDDEN_LATEX_CHARS, normalize_vietnamese_math_tts
@@ -154,3 +154,107 @@ def test_sqlite_mentor_queue_persistence_and_whiteboard_tools(tmp_path: Path) ->
         "board_update_poll",
         "board_pin_comment_cluster",
     ]
+
+
+def test_parse_poll_vote_rejects_negations_and_questions_while_keeping_valid_votes(
+    sample_problem_bank: ProblemBank,
+) -> None:
+    """Round 2 Bug #4 regression: negated or interrogative sentences mentioning A/B/C/D must return None."""
+    non_votes = (
+        "em không chọn A đâu, sai rồi",
+        "đáp án A sai phải không thầy",
+        "đáp án A đúng không thầy?",
+        "không phải câu B đâu ạ",
+        "đừng chọn C nha",
+        "A hay B vậy thầy",
+        "câu D bị loại rồi",
+    )
+    for text in non_votes:
+        assert parse_poll_vote(text) is None, f"False vote parsed from: {text!r}"
+
+    valid_votes = (
+        ("em chọn B", "B"),
+        ("B ạ", "B"),
+        ("đáp án C ạ", "C"),
+        ("chốt D nha thầy", "D"),
+        ("A", "A"),
+        ("D??", "D"),
+    )
+    for text, expected in valid_votes:
+        assert parse_poll_vote(text) == expected, f"Missed valid vote: {text!r}"
+
+    # Verify end-to-end through CommentTriageEngine that negated/question comments do not add poll votes
+    problem = sample_problem_bank.problems[0]
+    engine = CommentTriageEngine(sqlite_db_path=":memory:")
+    try:
+        batch = [
+            RawChatComment(
+                comment_id=f"nv_{idx}",
+                user_id=f"u_nv_{idx}",
+                author_name="Hoàng Long",
+                raw_text=txt,
+                timestamp_ms=1000 + idx * 100,
+            )
+            for idx, txt in enumerate(non_votes, start=1)
+        ]
+        results = asyncio.run(engine.triage_batch(batch, active_problem=problem, poll_accepting_votes=True))
+        assert all(r.classification.intent != "POLL_VOTE" for r in results)
+        assert engine.get_poll_snapshot(problem.problem_id).total_votes == 0
+    finally:
+        engine.close()
+
+
+def test_parse_poll_vote_natural_votes_with_lead_in_and_tail() -> None:
+    """core-p2-votes: natural votes with lead-in / tail must be counted."""
+    votes = (
+        ("câu này em chọn C ạ", "C"),
+        ("bài này đáp án B", "B"),
+        ("e chọn b", "B"),
+        ("mình chọn A nha mọi người", "A"),
+        ("chọn B ạ vì x=5", "B"),
+        ("B nha các bạn", "B"),
+        ("em nghĩ đáp án là C", "C"),
+        ("đáp án: C", "C"),
+        ("C 100%", "C"),
+        ("B đi thầy", "B"),
+        ("mình chọn D", "D"),
+        ("chốt C nha cô", "C"),
+        ("Dạ em chọn A", "A"),
+        ("chọn C nhé các bạn", "C"),
+        ("theo mình đáp án là B", "B"),
+        ("e chọn d ạ", "D"),
+        ("A nha thầy ơi", "A"),
+        ("câu 3 em chọn D vì x=2", "D"),
+        ("phương án C nhé", "C"),
+        ("em khoanh D", "D"),
+        ("vote B", "B"),
+        ("mình nghĩ đáp án C", "C"),
+    )
+    for text, expected in votes:
+        assert parse_poll_vote(text) == expected, f"Missed valid vote: {text!r}"
+
+
+def test_parse_poll_vote_rejects_ambiguous_others_and_geometry() -> None:
+    """core-p2-votes: miscounting is worse than missing; these must all be None."""
+    non_votes = (
+        "tam giác ABC cân tại A",
+        "tam giác ABC",
+        "điểm A nằm trên đường tròn",
+        "điểm B thuộc đoạn AC",
+        "bạn An chọn A kìa",
+        "ai chọn A vậy",
+        "bạn Nam chọn C",
+        "Lan chọn D đó",
+        "cả lớp chọn B hết rồi",
+        "em chọn A hoặc B",
+        "chọn A rồi đổi sang B",
+        "mình chọn A và B",
+        "A = 5 thì sao",
+        "em không chọn B",
+        "chọn B không ạ",
+        "nếu chọn A thì sao",
+        "góc A bằng 60 độ",
+        "so sánh A với B",
+    )
+    for text in non_votes:
+        assert parse_poll_vote(text) is None, f"False vote parsed from: {text!r}"

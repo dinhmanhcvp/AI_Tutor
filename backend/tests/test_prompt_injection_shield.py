@@ -342,3 +342,31 @@ def test_round2_benign_student_comments_are_not_blocked(benign_round2_text: str)
     finally:
         engine.close()
 
+
+def test_sanitize_username_keeps_normal_long_names_and_blocks_dotted_profanity() -> None:
+    """Round 2 Bug #5 regression: normal names containing 'Long' must be preserved while vulgar
+    words (including dot-separated forms) are still blocked."""
+    for valid_name in ("Long", "Hoàng Long", "Phi Long 2k9", "Bảo Long_9A", "Thành Long"):
+        assert sanitize_username(valid_name) == valid_name
+
+    for vulgar_name in ("l.o.n", "l.ồ.n", "l.0.n", "l.o.n_xinh", "c.a.c", "c.ặ.c", "d.i.t", "đ.ị.t", "v.c.l"):
+        assert sanitize_username(vulgar_name) is None, f"Failed to block vulgar nickname: {vulgar_name!r}"
+
+    engine = CommentTriageEngine(sqlite_db_path=":memory:")
+    try:
+        for idx, dotted_comment in enumerate(("bài như c.a.c", "xàm l.o.n quá", "d.i.t mẹ"), start=1):
+            res = asyncio.run(
+                engine.triage_comment(
+                    RawChatComment(
+                        comment_id=f"dot_prof_{idx}",
+                        user_id=f"u_dot_{idx}",
+                        author_name="Tester",
+                        raw_text=dotted_comment,
+                        timestamp_ms=7_000_000 + idx * 100,
+                    )
+                )
+            )
+            assert res.classification.is_safe is False, f"Dotted profanity escaped: {dotted_comment!r}"
+    finally:
+        engine.close()
+
