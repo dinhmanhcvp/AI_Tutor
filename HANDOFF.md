@@ -1,6 +1,6 @@
 # HANDOFF: trạng thái chung (người điều phối cập nhật)
 
-Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p7. Quy trình ở `AGENTS.md`; chi tiết từng task ở `handoff/<task-id>.md`.
+Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p8. Quy trình ở `AGENTS.md`; chi tiết từng task ở `handoff/<task-id>.md`.
 
 | Task | Trạng thái | Model | Ghi chú |
 |---|---|---|---|
@@ -21,7 +21,8 @@ Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p7. Quy trình ở `AGENT
 | distill-p5-asr-wav | ACCEPTED 01/01 | claude-sonnet-5-5-medium | Adapter tự đọc WAV (PyAV 19 làm hỏng faster-whisper). Đã chạy Whisper medium THẬT qua adapter; WAV sai định dạng bị từ chối. WAV rỗng vẫn được nhận |
 | distill-p6-asr-context | ACCEPTED 01/01 | claude-sonnet-5-5-medium | Tắt `condition_on_previous_text`: medium từng bịa lặp câu trước. Chép lại cả 4 phút thật: bám sát bài giảng, không còn lặp |
 | distill-p7-rate-limit | ACCEPTED 01/01 | claude-sonnet-5-5-medium | Giữ nhịp theo từng model (`EXTERNAL_CALLS_PER_MINUTE`, mặc định 10), 429 chờ 60 giây. Agent treo vì máy ngủ nên handoff còn ghi DOING; người điều phối tự chạy gate và thử đối kháng, đều đạt |
-| Chạy thử thật | TODO, LÀM TIẾP THEO | | Một đoạn 3 đến 5 phút với ASR, OCR, LLM thật. Cần chủ dự án quyết trước: dịch vụ và khóa API, tải model ASR nào (Whisper hay tinyasr), đồng ý gửi ảnh bảng và lời giảng ra ngoài, và khai `FORBIDDEN_TERMS` trong `.env` |
+| distill-p8-ocr-quality | ACCEPTED 01/01 | gemini-4-carbon-medium | Lời nhắc OCR mới (đã thử thật trên 14 ảnh), ép `responseSchema`, thử lại tối đa 2 lần khi phản hồi hỏng, cache từng ảnh ở `workspace/ocr_cache`. Giới hạn: `\acute`, `\grave` trong công thức bị coi là dấu chữ Việt nên gọi lại |
+| Chạy thử thật | DOING | | Chủ dự án đồng ý gửi ĐOẠN THỬ 4 PHÚT tới Gemini (01/01/2027), chưa phải cả 8 video. Whisper thật đạt. Lần 1 dừng ở OCR ảnh 5 vì phản hồi sai schema; chờ p8 rồi chạy lại. LLM Stage 4 thật chưa chạy. OCR `gemini-3.5-flash-lite`, LLM `gemini-3.1-flash-lite` (gói 15 lần/phút, 500 lần/ngày mỗi model) |
 | core-p3, core-p4 | TODO | | Làm sau khi chạy thử thật đạt. core-p3 phải nối `StyleRetriever`, `MisconceptionLookup`, `load_distilled_lexicon` vào `StreamHarness` |
 
 ## Điều cần biết
@@ -38,5 +39,5 @@ Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p7. Quy trình ở `AGENT
 - Giọng đọc (Core Phase 4): chủ dự án muốn dùng VieNeu-TTS. Đề xuất bản v3 Turbo (Apache-2.0, chạy tại chỗ, 48 kHz, có giọng dựng sẵn) làm giọng chính, Edge-TTS dự phòng. Không nhân bản giọng giáo viên. Bản v4 chỉ có qua API; bản 0.3B-q4-gguf ghi giấy phép phi thương mại. Chưa thử trên máy này. Nhận giọng nói (ASR) vẫn cần Whisper/PhoWhisper.
 - Chủ dự án đổi tài khoản Claude giữa các phiên. Prompt để phiên mới tiếp quản: `RESUME.md`.
 - Nhận giọng nói: chủ dự án đề xuất https://github.com/dkaraush/tinyasr (Apache-2.0, model tiếng Việt khoảng 35 MB, có mốc thời gian từng từ và dấu câu; WER tiếng Việt họ công bố: 6,8% FLEURS, 6,2% Common Voice 17). Là ứng viên thay faster-whisper trên máy 4 GB VRAM. Cần so với Whisper trên cùng 5 phút video thử, chấm riêng số, đơn vị và thuật ngữ Lý/Toán, trước khi chọn. Thêm bằng một ASR adapter mới, không thay adapter cũ. Thư viện Rust, cần build; chưa được phép tải model.
-- Hạn mức Antigravity lúc 14:20 ngày 01/01/2027: Gemini tuần còn 8% (reset chiều 06/01), hồ Claude tuần còn 30%. Một lượt giao lớn cho Gemini tốn khoảng 8 đến 12% tuần. Chủ dự án cho phép dùng subagent Claude khi Antigravity hết (01/01/2027).
+- Antigravity: chủ dự án đổi sang tài khoản mới chiều 01/01/2027 (cả hai hồ 100%). Chủ dự án yêu cầu chừa lại khoảng 20% hạn mức 5 giờ. Máy tự ngủ khi dùng pin làm treo agent: giữ máy thức khi chạy nền.
 - Bộ thử giữ kín của người điều phối ở `distillation/workspace/probe/` (ngoài git, chỉ có trên máy này), chạy với `PYTHONUTF8=1`: `probe_p2.py s3|s4|s5|deid|e2e`, `probe_p2a.py`, `probe_p2b.py`, `probe_p2c.py`, `probe_p3a.py`, `probe_p3b.py`, `probe_distill.py`, `probe_real.py`, `probe_core_p2.py`. In `ĐẠT 0` là qua. Ba mục `deid` còn FAIL (facebook đọc bằng chữ, giá 499.000đ, 500 k ôm) và một mục `s3` (điểm danh giới hạn) là đã chấp nhận.

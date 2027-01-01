@@ -5,19 +5,23 @@ from __future__ import annotations
 from collections import Counter, deque
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 from typing import Any, Optional
 
 import cv2
 import numpy as np
+from pydantic import BaseModel, ConfigDict
 
 from distillation.adapters.ocr import BaseOCRAdapter, MockOCRAdapter, OCRAdapter
+from distillation.adapters.ocr.vision_llm_ocr import find_ocr_text_defect
 from distillation.config import DistillationSettings
 from distillation.schemas.raw import (
     BoundingBox,
     IngestArtifact,
     KeyframeStageOutput,
     KeyframeState,
+    OCRResult,
     ROIConfig,
 )
 from distillation.stages.base import (
@@ -26,7 +30,7 @@ from distillation.stages.base import (
     StageExecutionResult,
     hash_stage_inputs,
 )
-from distillation.state_db import atomic_write_bytes
+from distillation.state_db import atomic_write_bytes, atomic_write_json
 
 __all__ = [
     "BaseOCRAdapter",
@@ -1077,6 +1081,72 @@ def _save_png_atomic(target_path: Path, image_bgr: np.ndarray) -> Path:
     return atomic_write_bytes(target_path, encoded.tobytes())
 
 
+class _CachedOCRPayload(BaseModel):
+    """Strict validator for per-image OCR cache entries so corrupted files are ignored."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    board_latex_lines: list[str]
+    problem_statement: Optional[str]
+    has_diagram: bool
+    annotations: list[str]
+
+
+def _ocr_cache_path(cache_dir: Path, *, image_bytes: bytes, adapter_identity: str) -> Path:
+    """Build deterministic cache path keyed by image SHA-256 and adapter identity."""
+    image_sha256 = hashlib.sha256(image_bytes).hexdigest()
+    cache_key = hashlib.sha256(
+        f"{adapter_identity}:{image_sha256}".encode("utf-8")
+    ).hexdigest()
+    return cache_dir / f"{cache_key}.json"
+
+
+def _load_cached_ocr_result(cache_file: Path) -> Optional[OCRResult]:
+    """Load and strictly validate a cached ``OCRResult``, returning ``None`` on any corruption."""
+    if not cache_file.is_file():
+        return None
+    try:
+        validated = _CachedOCRPayload.model_validate_json(
+            cache_file.read_text(encoding="utf-8")
+        )
+    except Exception:
+        return None
+    if (
+        find_ocr_text_defect(
+            board_latex_lines=validated.board_latex_lines,
+            problem_statement=validated.problem_statement,
+            annotations=validated.annotations,
+        )
+        is not None
+    ):
+        return None
+    return OCRResult(**validated.model_dump())
+
+
+def _extract_board_with_cache(
+    ocr: BaseOCRAdapter,
+    image_path: Path,
+    *,
+    cache_dir: Path,
+) -> OCRResult:
+    """Cache per-keyframe OCR results atomically in ``cache_dir`` for real adapters."""
+    adapter_identity = getattr(ocr, "identity", None)
+    if not isinstance(adapter_identity, str) or not adapter_identity.strip():
+        return ocr.extract_board(image_path)
+
+    cache_file = _ocr_cache_path(
+        cache_dir,
+        image_bytes=Path(image_path).read_bytes(),
+        adapter_identity=adapter_identity,
+    )
+    cached = _load_cached_ocr_result(cache_file)
+    if cached is not None:
+        return cached
+
+    result = ocr.extract_board(image_path)
+    atomic_write_json(cache_file, result)
+    return result
+
+
 class KeyframeOCRStage(BasePipelineStage):
     """Stage 2 implementation: 1-FPS ROI/SSIM stability keyframe filter + Vision OCR diffing."""
 
@@ -1141,7 +1211,13 @@ class KeyframeOCRStage(BasePipelineStage):
         settings: Optional[DistillationSettings] = None,
     ) -> tuple[KeyframeStageOutput, list[Path]]:
         """Run streaming keyframe detection + OCR over ``(frame_index, timestamp_sec, frame_bgr)``."""
-        effective_settings = settings or self._settings or DistillationSettings()
+        explicit_settings = settings or self._settings
+        effective_settings = explicit_settings or DistillationSettings()
+        ocr_cache_dir = (
+            explicit_settings.workspace_dir
+            if explicit_settings is not None
+            else frames_output_dir.parent
+        ) / "ocr_cache"
         detector = KeyframeStabilityDetector(
             roi_config=roi_config,
             stability_duration_sec=effective_settings.keyframe_stability_duration_sec,
@@ -1168,7 +1244,11 @@ class KeyframeOCRStage(BasePipelineStage):
             _save_png_atomic(image_path, detected.masked_bgr)
             saved_image_paths.append(image_path)
 
-            ocr_result = ocr.extract_board(image_path)
+            ocr_result = _extract_board_with_cache(
+                ocr,
+                image_path,
+                cache_dir=ocr_cache_dir,
+            )
             cleaned_lines = [line.strip() for line in ocr_result.board_latex_lines if line.strip()]
             newly_written = compute_newly_written_latex(
                 previous_latex_lines,

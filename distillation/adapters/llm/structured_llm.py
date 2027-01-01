@@ -75,23 +75,48 @@ class GeminiClient:
         self._clock = clock
         self._http = httpx.Client(timeout=timeout_sec, transport=transport)
 
-    def identity(self, prompt: str = "") -> str:
-        """Input-hash fingerprint: model, endpoint and prompt. Never the key."""
-        return hashlib.sha256(f"{self.model}|{self.base_url}|{prompt}".encode("utf-8")).hexdigest()
+    def identity(
+        self,
+        prompt: str = "",
+        response_schema: Optional[dict[str, Any]] = None,
+    ) -> str:
+        """Input-hash fingerprint: model, endpoint, prompt, and optional schema. Never the key."""
+        material = f"{self.model}|{self.base_url}|{prompt}"
+        if response_schema is not None:
+            schema_json = json.dumps(
+                response_schema,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            )
+            material = f"{material}|{schema_json}"
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
     def fail(self, reason: str) -> ProviderError:
         self.usage.failure = ProviderError(f"Gọi model ngoài thất bại: {reason}")
         return self.usage.failure
 
-    def generate_json(self, *, system: str, parts: list[dict[str, Any]]) -> str:
+    def generate_json(
+        self,
+        *,
+        system: str,
+        parts: list[dict[str, Any]],
+        response_schema: Optional[dict[str, Any]] = None,
+    ) -> str:
         """Return the model's text; anything short of a complete answer raises ``ProviderError``."""
         if self.usage.failure is not None:
             raise self.usage.failure
+        generation_config: dict[str, Any] = {
+            "temperature": 0,
+            "responseMimeType": "application/json",
+        }
+        if response_schema is not None:
+            generation_config["responseSchema"] = response_schema
         response = self._post(
             {
                 "systemInstruction": {"parts": [{"text": system}]},
                 "contents": [{"role": "user", "parts": parts}],
-                "generationConfig": {"temperature": 0, "responseMimeType": "application/json"},
+                "generationConfig": generation_config,
             }
         )
         try:
