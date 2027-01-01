@@ -205,6 +205,9 @@ def test_prompt_lists_schema_values_and_drives_the_hash(monkeypatch):
     context = SimpleNamespace(artifacts={}, job=None)
     stage = ExtractPedagogyStage(MockLLMAdapter({}))
     before = stage.compute_input_hash(context)
+    monkeypatch.setattr(stage_module, "FILTER_VERSION", -1)
+    assert stage.compute_input_hash(context) != before
+    monkeypatch.undo()
     monkeypatch.setattr(stage_module, "INSTRUCTIONS", "changed")
     assert stage.compute_input_hash(context) != before
 

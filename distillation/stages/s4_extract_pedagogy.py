@@ -160,6 +160,7 @@ Examples (format only, never reuse their content):
 THEORY_CHECK = "theory"
 _PRON_WINDOW_SEC = 3.0  # the teacher speaks before the board is finished: look this far past the keyframe
 _COPY_NGRAM = 8
+FILTER_VERSION = 2  # Bump when a filter rule changes so cached artifacts are re-filtered.
 # Stage 5 treats an empty source list as "nothing to check", so a lost ref must reject the asset.
 _BAD_REF = "claim_refs points to a missing or rejected claim"
 
@@ -610,6 +611,7 @@ class ExtractPedagogyStage(BasePipelineStage):
                 "video_sha256": context.job.video_sha256 if context.job else "",
                 "llm": [type(self._llm).__qualname__, self._llm.provider_name, getattr(self._llm, "model", "")],
                 "instructions": INSTRUCTIONS,
+                "filter_version": FILTER_VERSION,
                 "input": source.model_dump(mode="json") if isinstance(source, AlignStageOutput) else None,
             }
         )
