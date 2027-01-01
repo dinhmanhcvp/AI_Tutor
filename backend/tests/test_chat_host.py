@@ -271,6 +271,22 @@ def test_a_step_question_is_answered_at_the_next_break_and_only_once(sample_prob
     assert _chat_blocks(blocks)[0].duration_ms <= 12_000 and summary.chat_answered == 1
 
 
+def test_a_question_asked_again_after_its_answer_is_not_answered_twice(sample_problem_bank) -> None:
+    asked = []
+
+    def script(chat):
+        now = chat.clock.now_ms()
+        if chat._active_problem and not chat._poll_open and now > 70_000 and (not asked or now - asked[-1] > 7_000):
+            asked.append(now)
+            n = len(asked)
+            return [(f"u{n}", f"Lan {n}", "sao bước 1 lại làm vậy ạ?" if n % 2 else "vì sao ở bước 1 lại làm như vậy")]
+        return []
+
+    _, summary, blocks, _ = _run(sample_problem_bank, script, poll=60)
+    answers = _chat_blocks(blocks) + [b for b in blocks if "_qa_" in b.block_id]
+    assert len(asked) >= 4 and len(answers) == 1 and summary.clusters_answered == 1
+
+
 def test_wellbeing_without_diacritics_is_told_apart_from_slowly():
     assert chat_host.is_wellbeing_risk("em muon tu tu", "em muon tu tu")
     assert not chat_host.is_wellbeing_risk("em muon tu tu thoi a", "em muon tu tu thoi a")

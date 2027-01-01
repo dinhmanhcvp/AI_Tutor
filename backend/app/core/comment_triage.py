@@ -1476,9 +1476,10 @@ class CommentTriageEngine:
         for cid, existing in self._clusters.items():
             if existing.problem_id != problem_id:
                 continue
-            if existing.status in ("ANSWERED", "SKIPPED"):
+            if existing.status == "SKIPPED":
                 continue
-            if abs(now_ms - existing.last_seen_ms) > self.cluster_window_ms:
+            # An answered question stays answered for the whole problem: asked again, it must not air twice.
+            if existing.status != "ANSWERED" and abs(now_ms - existing.last_seen_ms) > self.cluster_window_ms:
                 continue
 
             if existing.normalized_signature == sig:
