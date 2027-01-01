@@ -628,6 +628,11 @@ def has_ungrounded_formula(
         if shadow_toks:
             allowed_lower_seqs.append(shadow_toks)
 
+    # Speech with Vietnamese words cut out, so that only spoken math forms terms.
+    spoken_math = tokenize_math_expression(
+        re.sub(r"(?<![\\\w])[^\W\d_]{2,}", " , ", _spoken_math_shadow(raw_spoken_text)), lowercase=True
+    )
+
     for formula in formulas:
         sub_formulas = _split_top_level_commas(formula)
         if not sub_formulas:
@@ -658,9 +663,81 @@ def has_ungrounded_formula(
                 variants_lower,
                 allowed_exact_seqs=allowed_exact_seqs,
                 allowed_lower_seqs=allowed_lower_seqs,
+            ) and not (
+                _is_moved_terms(variants_exact, [*allowed_exact_seqs, *_sentences(raw_spoken_text)])
+                or _is_moved_terms(variants_lower, _sentences_of(spoken_math))
             ):
                 return True
 
+    return False
+
+
+def _sentences_of(tokens: list[str]) -> list[list[str]]:
+    """Split a token stream at commas into candidate expressions."""
+    out: list[list[str]] = [[]]
+    for token in tokens:
+        if token == ",":
+            out.append([])
+        else:
+            out[-1].append(token)
+    return [part for part in out if part]
+
+
+def _sentences(spoken_text: str) -> list[list[str]]:
+    """Token sequences of the formulas written literally in the speech."""
+    formulas, _ = extract_formulas_from_resolved_text(spoken_text)
+    return [tokenize_math_expression(formula) for formula in formulas]
+
+
+def _sides(tokens: list[str]) -> list[list[tuple[int, tuple[str, ...]]]]:
+    """Split at top-level ``=``, then into signed ``(sign, term)`` pairs."""
+    sides: list[list[tuple[int, tuple[str, ...]]]] = [[]]
+    term: list[str] = []
+    sign, depth = 1, 0
+
+    def close() -> None:
+        if term and term != ["0"]:
+            sides[-1].append((sign, tuple(term)))
+        term.clear()
+
+    for token in tokens:
+        depth += (token in ("(", "{", "[")) - (token in (")", "}", "]"))
+        unary_operand = bool(term) and term[-1] in ("^", "*", "/", "_")
+        if depth == 0 and token == "=":
+            close()
+            sign = 1
+            sides.append([])
+        elif depth == 0 and token in ("+", "-") and not unary_operand:
+            flip = -1 if token == "-" else 1
+            if term:
+                close()
+                sign = flip
+            else:
+                sign *= flip
+        else:
+            term.append(token)
+    close()
+    return sides
+
+
+def _is_moved_terms(needles: list[list[str]], sources: list[list[str]]) -> bool:
+    """True for a source term with its sign flipped, or a source equation with terms moved across."""
+
+    def balance(sides: list[list[tuple[int, tuple[str, ...]]]]) -> list[tuple[int, tuple[str, ...]]]:
+        return sorted([*sides[0], *((-sign, term) for sign, term in sides[1])])
+
+    parsed = [_sides(source) for source in sources]
+    terms = {pair for sides in parsed for side in sides for pair in side}
+    balances = [balance(sides) for sides in parsed if len(sides) == 2]
+    for needle in needles:
+        sides = _sides(needle)
+        if len(sides) == 1 and len(sides[0]) == 1:
+            sign, term = sides[0][0]
+            if (-sign, term) in terms:
+                return True
+        elif len(sides) == 2 and (found := balance(sides)):
+            if found in balances or sorted((-sign, term) for sign, term in found) in balances:
+                return True
     return False
 
 

@@ -32,7 +32,7 @@ from distillation.stages.base import (
     StageExecutionResult,
     hash_stage_inputs,
 )
-from distillation.stages.s3_align_prune import AlignPruneStage
+from distillation.stages.s3_align_prune import AlignPruneStage, has_ungrounded_formula
 from distillation.state_db import StateDB
 from distillation.tests.conftest import make_test_settings
 
@@ -814,3 +814,24 @@ def test_long_undelimited_expression_scan_runs_in_linear_time(tmp_path: Path) ->
     )
     out = AlignPruneStage(adapter).execute(ctx).artifact
     assert out.chunks[0].resolved_text == spoken
+
+
+@pytest.mark.parametrize(
+    ("resolved", "spoken", "grounded"),
+    [
+        ("Chuyển $2x$ sang vế phải thành $-2x$", "Chuyển cái này sang vế phải", True),
+        ("Chuyển $-1$ sang phải, được $2x = 3 + 1$", "Chuyển cái này sang phải", True),
+        ("Vậy $-3 = 1 - 2x$", "Chuyển vế", True),
+        ("Được $-5y$", "Chuyển năm y sang bên kia", True),
+        ("$x = 17$", "Chuyển vế", False),
+        ("$E = mc^2$", "Chuyển vế", False),
+        ("$2x = 4$", "Chuyển vế", False),
+        ("$2x = 3 - 1$", "Chuyển vế", False),
+        ("$3x$", "Chuyển vế", False),
+        ("$-3x$", "Chuyển vế", False),
+        ("$2x^2$", "Chuyển vế", False),
+    ],
+)
+def test_moved_terms_are_grounded_but_new_math_is_not(resolved: str, spoken: str, grounded: bool) -> None:
+    rejected = has_ungrounded_formula(resolved, raw_spoken_text=spoken, board_texts=["2x-1=3"])
+    assert rejected is not grounded

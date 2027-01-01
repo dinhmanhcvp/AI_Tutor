@@ -7,8 +7,8 @@ Bạn tiếp quản dự án AI Tutor tại `C:\Users\Admin\Desktop\AI\Tutor`. T
 3. Task xong: chạy `python scripts/gate.py`, rồi tự thử đối kháng ngoài test của agent. Bộ thử có sẵn ở `distillation/workspace/probe/` (cách chạy ở cuối `HANDOFF.md`).
 4. Đạt thì chạy gate trên bản sạch (`git archive HEAD` cộng đúng file của task), commit đúng file đó, cập nhật `HANDOFF.md` và mục 8 của `CONTEXT.md`, push. Không đạt thì trả lại agent kèm cách tái hiện, tối đa 2 vòng.
 5. Thứ tự việc:
-   a. `distill-p4a`, `distill-p4b` nếu còn DOING.
-   b. Chạy thử thật trên một đoạn video ngắn với ASR, OCR, LLM thật. PHẢI hỏi tôi trước: dùng dịch vụ nào, tải model nào, và đồng ý gửi ảnh bảng cùng lời giảng ra ngoài.
+   a. Mã chưng cất đã xong (distill-p1 đến p4), không còn task DOING.
+   b. LÀM TIẾP THEO: chạy thử thật trên một đoạn video ngắn với ASR, OCR, LLM thật. PHẢI hỏi tôi trước: dùng dịch vụ nào, tải model nào, và đồng ý gửi ảnh bảng cùng lời giảng ra ngoài.
    c. Xem kết quả thử thật cùng tôi rồi mới chạy cả 8 video.
    d. Sau đó mới viết brief core-p3 (giao diện, nối kho mẫu vào `StreamHarness`) và core-p4 (live thử).
 6. Khi hạn mức sắp hết: dừng agent, ghi trạng thái vào `HANDOFF.md`, push, rồi báo tôi.

@@ -153,7 +153,7 @@ python distillation/evals/run_distill_evals.py
 | **Distillation** | Phase 1 | Schemas, SQLite Checkpoint, FFmpeg Ingest, ASR+Prosody, ROI/SSIM Keyframe + Tests | `[x] Hoàn tất` | 32 test PASS, đã thử trên clip thật |
 | **Distillation** | Phase 2 | Alignment, Deictic Resolver, Pedagogy Extraction, SymPy Gate & De-id Guard + Tests | `[x] Hoàn tất` | Stage 3, 4, 5 và bộ test an toàn PASS |
 | **Distillation** | Phase 3 | ChromaDB Indexer, Graph/Lexicon Merger, Typer CLI, Backend Bridge + Synthetic E2E Test | `[x] Hoàn tất` | CLI và e2e từ video tổng hợp tới kho mẫu PASS |
-| **Distillation** | Phase 4 | Real Adapters (`faster-whisper`, Vision OCR, LLM), `run_distill_evals.py`, Batch README | `[ ] Chưa bắt đầu` | — |
+| **Distillation** | Phase 4 | Real Adapters (`faster-whisper`, Vision OCR, LLM), `run_distill_evals.py`, Batch README | `[x] Mã hoàn tất` | Evals PASS; adapter thật chưa gọi dịch vụ thật |
 
 ### Quy tắc bàn giao cuối mỗi phiên làm việc (Session Handoff)
 Trước khi kết thúc một Phase, AI Agent bắt buộc:

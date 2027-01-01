@@ -1,6 +1,6 @@
 # HANDOFF: trạng thái chung (người điều phối cập nhật)
 
-Cập nhật: 2027-01-01 14:35. Quy trình ở `AGENTS.md`; chi tiết từng task ở `handoff/<task-id>.md`.
+Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p4. Quy trình ở `AGENTS.md`; chi tiết từng task ở `handoff/<task-id>.md`.
 
 | Task | Trạng thái | Model | Ghi chú |
 |---|---|---|---|
@@ -9,15 +9,17 @@ Cập nhật: 2027-01-01 14:35. Quy trình ở `AGENTS.md`; chi tiết từng ta
 | core-p2 | ACCEPTED 31/12 | gemini-4-carbon-high | 24 lượt mô phỏng hỗn loạn đều hết bài, TTS hỏng 100% vẫn đủ 6 bước giải. Giới hạn: câu hỏi kiểu "đáp án B đúng không thầy" và "tập nghiệm là {1;5}" bị xếp CHITCHAT nên không ai trả lời; "m = -2 đúng không" chuyển mentor dù đúng |
 | core-p2-votes | ACCEPTED 31/12 | claude-sonnet-5-5-medium | Phiếu bầu: 0/12 câu nhiễu bị đếm nhầm, sót 6/25 câu bầu thật (bản gốc sót 9). Còn sót "em tính ra C", "B ez"; đếm nhầm "cho em hỏi đáp án D" |
 | distill-p1 | ACCEPTED 31/12 | gemini-4-carbon-high | Clip thật 5 phút: keyframe đầu ở giây 2, cuộn trang ở 172 và 204 bắt đúng; 3 đoạn khác (phút 10, 35, 75) cũng đúng. Giới hạn: keyframe có thể chụp khi đang viết dở (phần còn lại nằm ở keyframe sau), nét rất nhỏ viết ngay cuối video có thể mất; khoảng 0,12 giây/khung |
-| distill-p2a | ACCEPTED 01/01 | gemini-4-carbon-high | Stage 3. 2 tiếng lời giảng xử lý 0,2 giây, không rớt segment. Khử đại từ quá chặt với công thức đổi dấu, đang sửa ở p4b. File handoff ghi DOING vì agent treo lúc chạy lệnh cuối, mã đã đủ |
+| distill-p2a | ACCEPTED 01/01 | gemini-4-carbon-high | Stage 3. 2 tiếng lời giảng xử lý 0,2 giây, không rớt segment. Công thức đổi dấu do chuyển vế đã sửa ở p4b; chia hai vế, gộp số và bất đẳng thức vẫn rơi về lời nói gốc |
 | distill-p2b | ACCEPTED 01/01 | Claude Sonnet (subagent) | Stage 4. Chống chép đề, chép lời giáo viên, LLM tự khai đã kiểm chứng đều qua |
 | distill-p2c | ACCEPTED 01/01 | Claude Opus (subagent) | Stage 5. Cổng SymPy qua 21/21 phép thử. Giới hạn: biểu thức đúng nhưng lạc đề vẫn qua cổng; `trap_explanation`, `verified_answer` chưa được kiểm toán; "giá 499.000đ", "follow thầy nhé" còn lọt; đáp số làm tròn và phương án bằng lời bị loại |
 | distill-p3a | ACCEPTED 01/01 | Claude Sonnet (subagent) | Stage 6. So độ giống bằng trigram (`text_embedding.py`), chỉ bắt câu trùng từ, chưa hiểu nghĩa |
 | distill-p3b | ACCEPTED 01/01 | claude-sonnet-5-5-medium | `StyleRetriever`, `MisconceptionLookup`, nạp từ điển. CHƯA nối vào `StreamHarness`/`run_simulation.py`: phải làm ở core-p3 |
 | distill-p3c | ACCEPTED 01/01 | Claude Sonnet (subagent) | Đủ 7 stage và CLI, đã chạy trên clip thật 40 giây với OCR/ASR giả. Khi export, job bị từ chối thì kho vẫn được thay bằng các job còn lại |
-| distill-p4a | DOING từ 14:35 ngày 01/01 | Claude Sonnet (subagent) | Adapter thật OCR/LLM, chặn gửi ra ngoài, chặn lẫn dữ liệu giả. Dở thì giao mới theo `tasks/distill-p4a.md` |
-| distill-p4b | DOING từ 14:35 ngày 01/01 | Claude Sonnet (subagent) | Evals, README, sửa khử đại từ. Dở thì giao mới theo `tasks/distill-p4b.md` |
-| core-p3, core-p4 | TODO | | Chỉ làm sau khi chưng cất xong |
+| distill-p4a | ACCEPTED 01/01 | Claude Sonnet (subagent) | Adapter Gemini cho OCR và LLM, mới thử bằng HTTP giả, CHƯA gọi thật. Chặn gửi ra ngoài khi `ALLOW_EXTERNAL_UPLOAD` chưa bật; chặn export job mock. OCR chưa cache từng ảnh: hỏng giữa stage thì trả tiền lại từ đầu. `LLM_PROVIDER` dùng chung tên biến với backend |
+| distill-p4b | ACCEPTED 01/01 | Claude Sonnet (subagent) | Evals 4 chỉ số PASS (đo cổng lọc, không đo chất lượng model thật), README vận hành |
+| distill-p4c | ACCEPTED 01/01 | Claude Sonnet (subagent) | Lời nhắc Stage 4 nêu đúng cú pháp cổng Stage 5 đòi; hai ví dụ trong lời nhắc qua được cổng thật |
+| Chạy thử thật | TODO, LÀM TIẾP THEO | | Một đoạn 3 đến 5 phút với ASR, OCR, LLM thật. Cần chủ dự án quyết trước: dịch vụ và khóa API, tải model ASR nào (Whisper hay tinyasr), đồng ý gửi ảnh bảng và lời giảng ra ngoài, và khai `FORBIDDEN_TERMS` trong `.env` |
+| core-p3, core-p4 | TODO | | Làm sau khi chạy thử thật đạt. core-p3 phải nối `StyleRetriever`, `MisconceptionLookup`, `load_distilled_lexicon` vào `StreamHarness` |
 
 ## Điều cần biết
 - Máy này: RTX 3050 Ti, 4 GB VRAM, không phải 12 GB như spec.
