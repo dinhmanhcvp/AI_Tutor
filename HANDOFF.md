@@ -30,7 +30,12 @@ Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p13. Quy trình ở `AGEN
 | distill-p13-batch-exclude | ACCEPTED 01/01 | subagent Claude Sonnet low | `batch` nhận cột `roi`, `exclude` cho từng video. Người điều phối thêm: cột lạ thì từ chối cả lô, tránh gõ sai tên cột mà chạy không che. Giới hạn: ô trống giữ vùng cũ, nên CSV không xóa được vùng đã lưu |
 | OCR cho slide in | ACCEPTED 01/01 | người điều phối tự sửa | Lời nhắc cũ chỉ lấy chữ viết tay nên 36/37 ảnh slide Toán trống phần bảng. Lời nhắc mới lấy cả lời giải in trên slide; thử thật 5 ảnh Toán, 3 ảnh Lý đều đúng. Đổi lời nhắc làm cache OCR cũ hết hiệu lực. Đôi khi chữ Việt bị mất dấu ("co doan") |
 | Còn lại từ chạy thử | CHỜ CHỦ DỰ ÁN | | Chủ dự án đã duyệt cả 11 mục lý thuyết của đoạn 4 phút (01/01); xuất thử vào thư mục tạm đạt: 14 thẻ, 11 mục lý thuyết, không thấy tên giáo viên. Kho thật CHƯA xuất. Chờ quyết: (1) cho phép gửi đoạn dài hơn tới Gemini, đề xuất 20 phút trước cả video 94 phút; (2) kho thật đòi 3 nguồn giáo viên, 8 video chỉ có 1 nguồn. Khi chạy dài phải nâng `MAX_EXTERNAL_CALLS_PER_RUN` (đang 60). |
-| core-p3, core-p4 | TODO | | Làm sau khi chạy thử thật đạt. core-p3 phải nối `StyleRetriever`, `MisconceptionLookup`, `load_distilled_lexicon` vào `StreamHarness` |
+| core-p4a-live-adapters | ACCEPTED 01/01 | subagent Sonnet medium | Gemini LLM, Edge-TTS, YouTube chat, `adapters/factory.py`. Chỉ thử bằng HTTP giả, CHƯA gọi thật. Facebook, ElevenLabs, OpenAI chưa làm. Giá token là giả định; cache mp3 không tự dọn |
+| core-p4b-report | ACCEPTED 01/01 | subagent Sonnet low, người điều phối sửa | `RecordingStageSink`, `export_session`. Bản đầu làm đứng luồng phát 0,6 giây mỗi bình luận khi có 3.000 người xem; đã sửa còn khoảng 2 ms. Chưa nối vào buổi phát (core-p3b làm) |
+| core-p3a-knowledge-qa | DOING | subagent Sonnet medium | Mục 1 đến 8 gần đạt; đang làm mục 9 đến 12 (LLM lỗi không được làm sập buổi live) và câu "vô nghiệm đúng không" |
+| core-p3b-ws-hub | DOING | subagent Opus medium | Máy chủ FastAPI, WebSocket, API `/check` |
+| core-p3c-llm-budget | TODO | | Buổi mô phỏng 8 phút đang gọi LLM 300 lần (296 lần phân loại). Làm sau core-p3a |
+| core-p3d giao diện, core-p4c evals | TODO | | Chủ dự án yêu cầu làm giao diện `/stage`, `/studio`, `/check` sau đợt này (01/01). Cần cài gói npm: chờ cho phép. Pomodoro chờ chủ dự án mô tả |
 
 ## Điều cần biết
 - Máy này: RTX 3050 Ti, 4 GB VRAM, không phải 12 GB như spec.
