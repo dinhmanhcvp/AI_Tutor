@@ -87,5 +87,6 @@ class VerifiedAssets(BaseModel):
     misconceptions: list[MisconceptionNode] = Field(default_factory=list)
     pronunciations: list[MathPronunciationEntry] = Field(default_factory=list)
     problems: list[PreVerifiedProblem] = Field(default_factory=list)
+    pending_count: int = Field(default=0, ge=0)
     rejected_count: int = Field(default=0, ge=0)
     warnings: list[str] = Field(default_factory=list)

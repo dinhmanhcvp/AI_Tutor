@@ -210,14 +210,14 @@ def test_prompt_lists_schema_values_and_drives_the_hash(monkeypatch):
 
 
 # --- distill-p9 ---
-def _spoken_chunks(speech_by_chunk, keyframes):
+def _spoken_chunks(speech_by_chunk, keyframes, latex=r"a_1 = \frac{F}{m_1}"):
     chunks = []
     for n, (speech, key) in enumerate(zip(speech_by_chunk, keyframes)):
         words = [
             TranscriptWord(word=w, start_sec=key - 6 + i * 0.3, end_sec=key - 6 + i * 0.3 + 0.2)
             for i, w in enumerate(speech.split())
         ]
-        board = [r"a_1 = \frac{F}{m_1}"]
+        board = [latex]
         chunks.append(chunk(n).model_copy(update={
             "keyframe_timestamp_sec": key, "window_start_sec": key - 10, "window_end_sec": key + 10,
             "newly_written_latex": board, "board_latex_lines": board, "full_board_latex": board[0],
@@ -227,16 +227,19 @@ def _spoken_chunks(speech_by_chunk, keyframes):
     return chunks
 
 
-@pytest.mark.parametrize("whisper, model_says", [
-    ("A1 bằng F chia cho M1", "a một bằng ép chia m một"),
-    ("a một bằng ép chia m một", "A1 bằng F chia M1"),
-    ("2F bằng M1", "hai ép bằng em một"),
-    ("mười hai bằng 12", "12 bằng mười hai"),
-    ("ép bằng em mờ a", "F bằng M a"),
+_A1 = r"a_1 = \frac{F}{m_1}"
+
+
+@pytest.mark.parametrize("latex, whisper, model_says", [  # latex now matches each reading
+    (_A1, "A1 bằng F chia cho M1", "a một bằng ép chia m một"),
+    (_A1, "a một bằng ép chia m một", "A1 bằng F chia M1"),
+    ("2F = M_1", "2F bằng M1", "hai ép bằng em một"),
+    ("12 = 12", "mười hai bằng 12", "12 bằng mười hai"),
+    ("F = M a", "ép bằng em mờ a", "F bằng M a"),
 ])
-def test_pronunciation_matches_after_normalising_both_sides(whisper, model_says):
-    (one,) = _spoken_chunks([whisper], [10.0])
-    out, _ = run(lambda d: {"pronunciations": [pron(r"a_1 = \frac{F}{m_1}", model_says)]}, one)
+def test_pronunciation_matches_after_normalising_both_sides(latex, whisper, model_says):
+    (one,) = _spoken_chunks([whisper], [10.0], latex)
+    out, _ = run(lambda d: {"pronunciations": [pron(latex, model_says)]}, one)
     assert len(out.pronunciations) == 1, out.rejected
 
 
@@ -318,3 +321,49 @@ def test_non_string_step_check_never_crashes_stage4(check, kept):
         assert not out.problems
         assert any(r.item_type == "problem" and r.reason.startswith("schema: verified_steps")
                    for r in out.rejected)
+
+
+_FRAC_CHAIN = (
+    r"\frac{a_1}{a_2} = \frac{m_2}{m_1} \cdot \frac{1}{2} = \frac{1}{2} \cdot \frac{1}{2} = \frac{1}{4}"
+)
+
+
+@pytest.mark.parametrize("latex, spoken, ok", [
+    (r"a_1 = \frac{F}{m_1}", "a một bằng F chia m một", True),
+    (r"v^2", "v bình phương", True),
+    (r"a_2 = 4a_1", "a hai bằng bốn lần a một", True),
+    (r"x^3", "x lập phương", True),
+    (r"\sqrt{x}", "căn bậc hai của x", True),
+    (r"\Delta t", "đen ta t", True),
+    (_FRAC_CHAIN, "A2 là 4 lần A1", False),
+    (r"a_1", "a hai", False),
+    (r"a_2 = 4a_1", "a một bằng bốn lần a hai", False),
+    (r"\alpha", "a", False),
+])
+def test_pronunciation_reads_the_formula(latex, spoken, ok):
+    assert (stage_module._latex_tokens(latex) == stage_module._spoken_tokens(spoken)) is ok
+
+
+def test_pronunciation_mismatch_is_rejected_with_own_reason():
+    speech = "a hai bằng bốn lần a một"
+    out, _ = run(
+        lambda d: {"pronunciations": [pron(r"a_1", "a hai")]},
+        chunk(speech=speech),
+    )
+    assert not out.pronunciations
+
+
+@pytest.mark.parametrize("latex, spoken, ok", [
+    (r"v = \psi t", "v bằng t", False),
+    (r"\text{F} = m", "m", False),
+    (r"\text{F} = m", "ép bằng em", True),
+    (r"\text{Sai}", "sai", False),
+    (r"\mathrm{kg} = m", "m", False),
+    (r"=", "bằng", True),
+    (r"\checkmark", "đúng", False),
+    (r"\xi", "xi", False),
+    (r"\sqrt", "căn", True),
+])
+def test_pronunciation_unknown_commands_and_empty_formulas(latex, spoken, ok):
+    written = stage_module._latex_tokens(latex)
+    assert (written is not None and written == stage_module._spoken_tokens(spoken)) is ok

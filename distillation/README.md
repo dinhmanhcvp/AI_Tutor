@@ -38,6 +38,7 @@ python -m distillation.cli run --video bai.mp4 --teacher-id src_01 --subject mat
     [--roi x1,y1,x2,y2] [--exclude x1,y1,x2,y2]... [--chat chat.json] [--mock]
 python -m distillation.cli batch --manifest danh_sach.csv [--mock]
 python -m distillation.cli status
+python -m distillation.cli review-pending --job-id <job>
 python -m distillation.cli review-quarantine --job-id <job>
 python -m distillation.cli export-to-tutor [--out THƯ_MỤC] [--min-sources N] [--allow-mock]
 ```
@@ -50,6 +51,19 @@ python -m distillation.cli export-to-tutor [--out THƯ_MỤC] [--min-sources N] 
 Toạ độ pixel trên khung hình gốc. `--roi` là vùng bảng; `--exclude` (lặp được) che webcam, thanh công cụ,
 logo, watermark. Ảnh đã che là ảnh được gửi đi đọc, nên hãy che mọi chỗ có tên hay khuôn mặt.
 Mở thử một khung hình và vài ảnh trong `distillation/workspace/frames` để kiểm tra.
+
+## Duyệt nội dung lý thuyết chờ duyệt
+Lỗi sai và bài tập **lý thuyết** đã sạch danh tính nhưng SymPy không tự kiểm chứng được (chuỗi kiểm rỗng,
+không phải phép so sánh, hoặc mệnh đề hiển nhiên đúng) không tự vào kho mà được giữ riêng ở
+`distillation/workspace/review/<job>_pending.json`. Xem số mục đang chờ bằng `status`, rồi duyệt tương tác:
+```
+python -m distillation.cli review-pending --job-id <job>
+```
+Với mỗi mục, chọn `d` (duyệt), `b` (bỏ), `s` (để sau) hoặc `t` (thoát). Quyết định được lưu ngay sau từng mục
+vào `distillation/workspace/review/decisions.json` theo mã băm nội dung (hai job trùng nội dung chỉ hỏi một lần;
+nội dung đổi dù một chữ sẽ phải duyệt lại). Khi chạy `export-to-tutor`, chỉ các mục đã duyệt mới được xuất ra tệp
+riêng `reviewed_theory.json` (`human_approved: true`, cờ kiểm chứng SymPy giữ `false`), không trộn vào
+`misconception_graph.json` hay `isomorphic_problems.json`.
 
 ## Mục bị cách ly
 Mục sai toán, lộ tên, số điện thoại hay quảng cáo không được xuất. Xem bằng `review-quarantine`

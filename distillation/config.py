@@ -111,6 +111,11 @@ class DistillationSettings(BaseSettings):
         """Directory storing items rejected by SymPy or de-identification checks."""
         return self.workspace_dir / "quarantine"
 
+    @property
+    def review_dir(self) -> Path:
+        """Directory storing pending theory queues and human review decisions."""
+        return self.workspace_dir / "review"
+
     def ensure_workspace_dirs(self) -> None:
         """Create workspace subdirectories if they do not exist."""
         for directory in (
@@ -119,6 +124,7 @@ class DistillationSettings(BaseSettings):
             self.frames_dir,
             self.artifacts_dir,
             self.quarantine_dir,
+            self.review_dir,
             self.resolved_checkpoints_db_path.parent,
         ):
             directory.mkdir(parents=True, exist_ok=True)

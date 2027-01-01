@@ -10,8 +10,9 @@ import re
 import shutil
 import tempfile
 import time
+from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable
 
 import numpy as np
 from pydantic import BaseModel, Field
@@ -20,10 +21,20 @@ import distillation.backend_bridge  # noqa: F401  (puts backend/ on sys.path)
 from app.core.text_embedding import EMBEDDING_NAME, embed_text
 from app.schemas.problem import ProblemBank
 from app.tools.math_tts_normalizer import FORBIDDEN_LATEX_CHARS, VietnameseMathTTSNormalizer
+from distillation.deidentify import Deidentifier
 from distillation.schemas.aligned import PedagogicalSegment
-from distillation.schemas.distilled import PacingTelemetry
+from distillation.schemas.distilled import MisconceptionNode, PacingTelemetry
 from distillation.schemas.extraction import VerifiedAssets
 from distillation.schemas.raw import ASRStageOutput
+from distillation.schemas.review import (
+    PendingTheoryQueue,
+    ReviewDecisionRecord,
+    ReviewedMisconceptionNode,
+    ReviewedTheoryBundle,
+    ReviewedTheoryProblem,
+    misconception_content_hash,
+    problem_content_hash,
+)
 from distillation.stages.base import (
     BasePipelineStage,
     PipelineContext,
@@ -37,12 +48,14 @@ CHROMA_DIR = "chroma_style_db"
 # Windows scanners and indexers hold files briefly; waits sum to just under 2 s.
 RENAME_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4, 0.8, 0.4)
 PROBLEMS_FILE = "isomorphic_problems.json"
+REVIEWED_THEORY_FILE = "reviewed_theory.json"
 MANAGED_NAMES = (
     "style_cards.json",
     "misconception_graph.json",
     "math_tts_lexicon.json",
     "pacing_telemetry.json",
     PROBLEMS_FILE,
+    REVIEWED_THEORY_FILE,
     CHROMA_DIR,
 )
 
@@ -62,6 +75,9 @@ class ExportReport(BaseModel):
     counts: dict[str, int] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     conflicts: list[str] = Field(default_factory=list)
+    theory_approved: int = 0
+    theory_undecided: int = 0
+    theory_rejected: int = 0
 
 
 def _canon(value: Any) -> str:
@@ -115,8 +131,8 @@ def _merge_style_cards(jobs: list[JobExport]) -> list[dict]:
     return _unique_ids(merged, "card_id")
 
 
-def _merge_misconceptions(jobs: list[JobExport]) -> list[dict]:
-    nodes = [node.model_dump() for job in jobs for node in job.assets.misconceptions]
+def _merge_misconception_nodes(raw_nodes: list[dict]) -> list[dict]:
+    nodes = [dict(node) for node in raw_nodes]
     nodes.sort(key=lambda n: (-n["observed_frequency"], n["node_id"], _canon(n)))
     # Compare against the cluster representative only, so similarity never chains A~B~C.
     clusters: list[tuple[list[float], dict]] = []
@@ -137,6 +153,10 @@ def _merge_misconceptions(jobs: list[JobExport]) -> list[dict]:
                 node[field] = _union(node[field])
             clusters.append((vector, node))
     return _unique_ids([node for _, node in clusters], "node_id")
+
+
+def _merge_misconceptions(jobs: list[JobExport]) -> list[dict]:
+    return _merge_misconception_nodes([node.model_dump() for job in jobs for node in job.assets.misconceptions])
 
 
 def _merge_lexicon(jobs: list[JobExport], report: ExportReport) -> list[dict]:
@@ -286,11 +306,91 @@ def _publish(out_dir: Path, files: dict[str, str], cards: list[dict], sleep: Cal
     shutil.rmtree(backup, ignore_errors=True)
 
 
+def _collect_reviewed_theory(
+    jobs: list[JobExport],
+    pending_queues: Iterable[PendingTheoryQueue],
+    decisions: Mapping[str, ReviewDecisionRecord],
+    forbidden_terms: Iterable[str],
+    report: ExportReport,
+) -> ReviewedTheoryBundle:
+    valid_job_ids = {job.assets.job_id for job in jobs}
+    queues_by_job: dict[str, PendingTheoryQueue] = {}
+    for queue in sorted(pending_queues, key=lambda q: _canon(q.model_dump(mode="json"))):
+        if valid_job_ids and queue.job_id not in valid_job_ids:
+            continue
+        queues_by_job.setdefault(queue.job_id, queue)
+
+    approved_nodes: list[MisconceptionNode] = []
+    approved_problems_by_hash: dict[str, dict[str, Any]] = {}
+    undecided_hashes: set[str] = set()
+    rejected_hashes: set[str] = set()
+
+    for job_id in sorted(queues_by_job):
+        queue = queues_by_job[job_id]
+        for node in queue.misconceptions:
+            if node.sympy_verified:
+                raise ExportError(f"pending theory misconception {node.node_id} cannot have sympy_verified=True")
+            content_hash = misconception_content_hash(node)
+            record = decisions.get(content_hash)
+            if record is None:
+                undecided_hashes.add(content_hash)
+            elif record.decision == "rejected":
+                rejected_hashes.add(content_hash)
+            elif record.decision == "approved":
+                approved_nodes.append(node)
+        for problem in queue.problems:
+            if problem.verified:
+                raise ExportError(f"pending theory problem {problem.problem_id} cannot have verified=True")
+            content_hash = problem_content_hash(problem)
+            record = decisions.get(content_hash)
+            if record is None:
+                undecided_hashes.add(content_hash)
+            elif record.decision == "rejected":
+                rejected_hashes.add(content_hash)
+            elif record.decision == "approved":
+                dumped = problem.model_dump(mode="json")
+                existing = approved_problems_by_hash.get(content_hash)
+                if existing is None or _canon(dumped) < _canon(existing):
+                    approved_problems_by_hash[content_hash] = dumped
+
+    merged_nodes = [
+        ReviewedMisconceptionNode.model_validate({**node, "sympy_verified": False, "human_approved": True})
+        for node in _merge_misconception_nodes([n.model_dump(mode="json") for n in approved_nodes])
+    ]
+    deduped_problems = _unique_ids(list(approved_problems_by_hash.values()), "problem_id")
+    merged_problems = [
+        ReviewedTheoryProblem.model_validate({**prob, "verified": False, "human_approved": True})
+        for prob in deduped_problems
+    ]
+    bundle = ReviewedTheoryBundle(
+        version="1.0.0",
+        misconceptions=merged_nodes,
+        problems=merged_problems,
+    )
+
+    deid = Deidentifier(forbidden_terms)
+    leaks = deid.leaks(bundle.model_dump(mode="json"))
+    if leaks:
+        raise ExportError(f"identifying or forbidden content in {REVIEWED_THEORY_FILE}: {', '.join(sorted(leaks))}")
+
+    report.theory_approved = len(bundle.misconceptions) + len(bundle.problems)
+    report.theory_undecided = len(undecided_hashes)
+    report.theory_rejected = len(rejected_hashes)
+    if report.theory_undecided or report.theory_rejected:
+        report.warnings.append(
+            f"Lý thuyết không xuất: {report.theory_undecided} chưa quyết, {report.theory_rejected} đã bỏ."
+        )
+    return bundle
+
+
 def export_assets(
     jobs: list[JobExport],
     out_dir: Path,
     *,
     min_sources: int = 1,
+    pending_queues: Iterable[PendingTheoryQueue] = (),
+    decisions: Mapping[str, ReviewDecisionRecord] = {},
+    forbidden_terms: Iterable[str] = (),
     sleep: Callable[[float], None] = time.sleep,
 ) -> ExportReport:
     """Merge ``jobs`` and replace the managed files in ``out_dir``."""
@@ -319,6 +419,15 @@ def export_assets(
     else:
         report.warnings.append(f"no verified problems: {PROBLEMS_FILE} not written")
 
+    reviewed_bundle = _collect_reviewed_theory(jobs, pending_queues, decisions, forbidden_terms, report)
+    if reviewed_bundle.misconceptions or reviewed_bundle.problems:
+        documents[REVIEWED_THEORY_FILE] = reviewed_bundle.model_dump(mode="json")
+
+    if any(str(term).strip() for term in forbidden_terms):
+        term_leaks = Deidentifier(forbidden_terms).leaks(documents)
+        if "name" in term_leaks:
+            raise ExportError("a forbidden_terms entry appears inside exported content")
+
     files = {
         name: json.dumps(doc, sort_keys=True, ensure_ascii=False, indent=2) + "\n"
         for name, doc in documents.items()
@@ -326,6 +435,8 @@ def export_assets(
     _check_no_teacher_ids(jobs, "\n".join(files.values()))
     _publish(out_dir, files, cards, sleep)
     report.counts = {name: len(items) for name, items in collections.items()} | {PROBLEMS_FILE: len(problems)}
+    if reviewed_bundle.misconceptions or reviewed_bundle.problems:
+        report.counts[REVIEWED_THEORY_FILE] = report.theory_approved
     return report
 
 

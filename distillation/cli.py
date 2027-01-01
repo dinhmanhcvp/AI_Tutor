@@ -5,8 +5,10 @@ from __future__ import annotations
 import csv
 import json
 import sys
-from collections.abc import Iterator
+import unicodedata
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any, Optional
 
@@ -16,9 +18,23 @@ from rich.console import Console
 
 from distillation import pipeline as pipelines
 from distillation.adapters.llm import ExternalUsage, ProviderError
+from distillation.backend_bridge import PreVerifiedProblem
 from distillation.config import DistillationSettings
 from distillation.deidentify import Deidentifier
+from distillation.schemas.distilled import MisconceptionNode
 from distillation.schemas.raw import BoundingBox, ROIConfig, VideoJob, validate_source_teacher_id
+from distillation.schemas.review import (
+    CorruptDecisionsError,
+    CorruptPendingQueueError,
+    PendingTheoryQueue,
+    ReviewDecisionRecord,
+    TheoryItemType,
+    load_pending_queue,
+    load_review_decisions,
+    misconception_content_hash,
+    problem_content_hash,
+    save_review_decisions,
+)
 from distillation.stages.s0_ingest import IngestError, MissingAudioStreamError, compute_file_sha256
 from distillation.stages.s1_asr_prosody import ASRStageOutput
 from distillation.stages.s4_extract_pedagogy import ExtractionStageOutput
@@ -196,14 +212,99 @@ def _state_db(settings: DistillationSettings) -> StateDB:
     return StateDB(settings.resolved_checkpoints_db_path)
 
 
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _is_interactive_stdin(stream: Any = None) -> bool:
+    target = sys.stdin if stream is None else stream
+    if target is None or getattr(target, "closed", True):
+        return False
+    try:
+        if target.isatty():
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def _pending_entries(queue: PendingTheoryQueue) -> list[tuple[TheoryItemType, Any, str]]:
+    seen: set[str] = set()
+    entries: list[tuple[TheoryItemType, Any, str]] = []
+    for node in queue.misconceptions:
+        digest = misconception_content_hash(node)
+        if digest not in seen:
+            seen.add(digest)
+            entries.append(("misconception", node, digest))
+    for problem in queue.problems:
+        digest = problem_content_hash(problem)
+        if digest not in seen:
+            seen.add(digest)
+            entries.append(("problem", problem, digest))
+    return entries
+
+
+def _undecided_count(
+    settings: DistillationSettings,
+    job_id: str,
+    assets: VerifiedAssets,
+    decisions: Optional[Mapping[str, ReviewDecisionRecord]],
+) -> int:
+    pending_path = settings.review_dir / f"{job_id}_pending.json"
+    if not pending_path.is_file():
+        return assets.pending_count
+    queue = load_pending_queue(pending_path)
+    entries = _pending_entries(queue)
+    if decisions is None:
+        return len(entries)
+    return sum(1 for _, _, digest in entries if digest not in decisions)
+
+
+def _format_misconception_vi(index: int, total: int, node: MisconceptionNode) -> str:
+    symptoms = "; ".join(s for s in node.student_symptom_patterns if s.strip()) or "(không có)"
+    lines = [
+        f"[{index}/{total}] LỖI SAI LÝ THUYẾT ({node.subject} / {node.topic_tag})",
+        f"  Tên lỗi sai: {node.trap_name}",
+        f"  Biểu hiện: {symptoms}",
+        f"  Nguyên nhân: {node.root_cause}",
+        f"  Cách gỡ: {node.intuitive_remediation}",
+    ]
+    if node.verified_counterexample_latex:
+        lines.append(f"  Phản ví dụ: {node.verified_counterexample_latex}")
+    return "\n".join(lines)
+
+
+def _format_problem_vi(index: int, total: int, problem: PreVerifiedProblem) -> str:
+    lines = [
+        f"[{index}/{total}] BÀI TẬP LÝ THUYẾT ({problem.subject} / {problem.topic_tag}, độ khó {problem.difficulty})",
+        f"  Đề bài: {problem.statement_latex}",
+        "  Phương án:",
+    ]
+    for key in ("A", "B", "C", "D"):
+        lines.append(f"    {key}. {problem.options[key]}")
+    lines.append(f"  Đáp án đúng: {problem.correct_option} (phương án bẫy: {problem.trap_option})")
+    lines.append(f"  Giải thích bẫy: {problem.trap_explanation}")
+    lines.append("  Lưu ý: SymPy chưa kiểm đáp án này, hãy tự kiểm trước khi duyệt.")
+    for step_idx, step in enumerate(problem.verified_steps, start=1):
+        lines.append(f"  Bước {step_idx}: {step.latex} — {step.key_point}")
+    return "\n".join(lines)
+
+
 @app.command()
 def status() -> None:
-    """Tiến độ từng job, số mục qua cổng và số bị cách ly."""
+    """Tiến độ từng job, số mục qua cổng, chờ duyệt và số bị cách ly."""
     with _friendly() as settings:
         state_db = _state_db(settings)
         jobs = state_db.list_jobs()
         if not jobs:
             _say(settings, "Chưa có job nào.")
+        decisions_path = settings.review_dir / "decisions.json"
+        decisions: Optional[dict[str, ReviewDecisionRecord]] = None
+        decisions_corrupt = False
+        try:
+            decisions = load_review_decisions(decisions_path)
+        except CorruptDecisionsError:
+            decisions_corrupt = True
         for job in jobs:
             stages = state_db.list_stages(job.job_id)
             line = f"{job.job_id}  {job.status}  {sum(s.status == 'DONE' for s in stages)}/{len(stages)} stage"
@@ -215,10 +316,83 @@ def status() -> None:
                 try:
                     assets = VerifiedAssets.model_validate_json(path.read_text(encoding="utf-8"))
                     passed = sum(len(getattr(assets, name)) for name in _ASSETS)
-                    line += f"  qua cổng {passed}, cách ly {assets.rejected_count}"
+                    waiting = _undecided_count(settings, job.job_id, assets, decisions)
+                    line += f"  qua cổng {passed}, chờ duyệt {waiting}, cách ly {assets.rejected_count}"
                 except ValueError:
                     line += "  artifact s5 hỏng"
+            if decisions_corrupt:
+                line += "  decisions.json hỏng"
             _say(settings, line)
+
+
+@app.command("review-pending")
+def review_pending(job_id: Annotated[str, typer.Option(help="Mã job.")]) -> None:
+    """Duyệt tương tác từng lỗi sai và bài tập lý thuyết đang chờ của job."""
+    with _friendly() as settings:
+        if _state_db(settings).get_job(job_id) is None:
+            raise CliError(f"Không có job {job_id}.")
+        decisions_path = settings.review_dir / "decisions.json"
+        try:
+            decisions = load_review_decisions(decisions_path)
+        except CorruptDecisionsError:
+            raise CliError("Tệp quyết định decisions.json bị hỏng; không ghi đè.") from None
+
+        pending_path = settings.review_dir / f"{job_id}_pending.json"
+        if not pending_path.is_file():
+            raise CliError(f"Chưa có tệp chờ duyệt cho {job_id}; hãy chạy lại video này.")
+        try:
+            queue = load_pending_queue(pending_path)
+        except CorruptPendingQueueError:
+            raise CliError(f"Tệp chờ duyệt của {job_id} bị hỏng.") from None
+
+        undecided = [entry for entry in _pending_entries(queue) if entry[2] not in decisions]
+        if not undecided:
+            _say(settings, "Không có mục nào chờ duyệt.")
+            return
+        if not _is_interactive_stdin():
+            raise CliError("Không có stdin tương tác; thoát mà không tự duyệt.")
+
+        approved_now = rejected_now = 0
+        total = len(undecided)
+        quit_requested = False
+        for index, (item_type, item, digest) in enumerate(undecided, start=1):
+            if item_type == "misconception":
+                _say(settings, _format_misconception_vi(index, total, item))
+            else:
+                _say(settings, _format_problem_vi(index, total, item))
+
+            while True:
+                _say(settings, "Chọn [d]uyệt / [b]ỏ / để [s]au / [t]hoát:")
+                raw_line = sys.stdin.readline()
+                if raw_line == "":
+                    quit_requested = True
+                    break
+                choice = unicodedata.normalize("NFC", raw_line).strip().casefold()
+                if choice in ("d", "duyet", "duyệt", "y", "yes", "a", "approve"):
+                    decisions[digest] = ReviewDecisionRecord(
+                        decision="approved", item_type=item_type, updated_at=_utc_now_iso()
+                    )
+                    save_review_decisions(decisions_path, decisions)
+                    approved_now += 1
+                    break
+                if choice in ("b", "bo", "bỏ", "n", "no", "r", "reject", "x", "xoa", "xóa"):
+                    decisions[digest] = ReviewDecisionRecord(
+                        decision="rejected", item_type=item_type, updated_at=_utc_now_iso()
+                    )
+                    save_review_decisions(decisions_path, decisions)
+                    rejected_now += 1
+                    break
+                if choice in ("s", "sau", "de sau", "để sau", "skip", "later"):
+                    break
+                if choice in ("t", "thoat", "thoát", "q", "quit", "exit"):
+                    quit_requested = True
+                    break
+                _say(settings, "Lựa chọn không hợp lệ. Nhập d (duyệt), b (bỏ), s (để sau) hoặc t (thoát).")
+            if quit_requested:
+                break
+
+        remaining = sum(1 for _, _, digest in undecided if digest not in decisions)
+        _say(settings, f"Đã lưu quyết định: duyệt {approved_now}, bỏ {rejected_now}, còn {remaining} chưa quyết.")
 
 
 @app.command("review-quarantine")
@@ -243,15 +417,27 @@ def export_to_tutor(
 ) -> None:
     """Gộp mọi job đã xong và xuất cho gia sư."""
     with _friendly() as settings:
+        try:
+            decisions = load_review_decisions(settings.review_dir / "decisions.json")
+        except CorruptDecisionsError:
+            raise CliError("Tệp quyết định decisions.json bị hỏng.") from None
+
         state_db = _state_db(settings)
         jobs: list[JobExport] = []
+        pending_queues: list[PendingTheoryQueue] = []
         refused = 0
         for job in state_db.list_jobs():
             if job.status != "DONE":
                 continue
             paths = [_artifact(state_db, job, s) for s in ("s5_verify_sanitize", "s1_asr_prosody", "s4_extract_pedagogy")]
             stamp = settings.artifacts_dir / job.job_id / pipelines.TERMS_FILE
-            if None in paths or not stamp.is_file() or stamp.read_text() != pipelines.terms_fingerprint(settings):
+            pending_path = settings.review_dir / f"{job.job_id}_pending.json"
+            if (
+                None in paths
+                or not stamp.is_file()
+                or stamp.read_text() != pipelines.terms_fingerprint(settings)
+                or not pending_path.is_file()
+            ):
                 refused += 1
                 _say(settings, f"Từ chối {job.job_id}: thiếu kết quả hoặc forbidden_terms đã đổi. Hãy chạy lại video này.")
                 continue
@@ -261,16 +447,30 @@ def export_to_tutor(
                 _say(settings, f"Từ chối {job.job_id}: chạy bằng provider mock hoặc không rõ nguồn gốc. "
                                "Chỉ dùng --allow-mock để thử nghiệm.")
                 continue
+            try:
+                pending_queue = load_pending_queue(pending_path)
+            except CorruptPendingQueueError:
+                refused += 1
+                _say(settings, f"Từ chối {job.job_id}: tệp chờ duyệt bị hỏng. Hãy chạy lại video này.")
+                continue
             assets, asr, extraction = (p.read_text(encoding="utf-8") for p in paths)
             jobs.append(JobExport(
                 assets=VerifiedAssets.model_validate_json(assets),
                 asr=ASRStageOutput.model_validate_json(asr),
                 segments=ExtractionStageOutput.model_validate_json(extraction).segments,
             ))
+            pending_queues.append(pending_queue)
         if not jobs:
             raise CliError("Không có job nào xuất được.")
         target = out or settings.distilled_output_dir
-        report = export_assets(jobs, target, min_sources=min_sources or settings.min_distinct_teacher_sources)
+        report = export_assets(
+            jobs,
+            target,
+            min_sources=min_sources or settings.min_distinct_teacher_sources,
+            pending_queues=pending_queues,
+            decisions=decisions,
+            forbidden_terms=settings.forbidden_terms,
+        )
         _say(settings, f"Đã xuất {len(jobs)} job vào {report.out_dir}: {report.counts}")
         for note in report.warnings + report.conflicts:
             _say(settings, f"- {note}")

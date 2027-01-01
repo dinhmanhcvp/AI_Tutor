@@ -6,19 +6,22 @@ Everything here fails closed: an item that cannot be proven correct and clean is
 from __future__ import annotations
 
 import ast
+import copy
 import json
+import math
 import re
 import unicodedata
 from collections.abc import Iterator
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Optional, TypeVar
+from typing import Any, Literal, Optional, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
 from distillation.backend_bridge import PreVerifiedProblem, SymPySandboxTool, get_default_sandbox
 from distillation.deidentify import NEUTRAL_NAME, Deidentifier
 from distillation.schemas.aligned import AlignedChunk
+from distillation.schemas.distilled import MisconceptionNode
 from distillation.schemas.extraction import (
     ExtractionStageOutput,
     IsomorphicProblemCandidate,
@@ -28,6 +31,7 @@ from distillation.schemas.extraction import (
     RejectedItemType,
     VerifiedAssets,
 )
+from distillation.schemas.review import PendingTheoryQueue
 from distillation.stages.base import (
     BasePipelineStage,
     PipelineContext,
@@ -37,8 +41,9 @@ from distillation.stages.base import (
 from distillation.state_db import atomic_write_json
 
 LOOKAHEAD_SEC = 30.0
-GATE_VERSION = 1  # Bump when a rule changes so cached artifacts are re-verified.
+GATE_VERSION = 2  # Bump when a rule changes so cached artifacts are re-verified.
 
+GateStatus = Literal["verified", "unverifiable", "rejected"]
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
 
@@ -133,8 +138,123 @@ def _is_relation(node: ast.expr) -> bool:
     return isinstance(node, (ast.Compare, ast.BoolOp)) or _call_name(node) in {*_RELATION_CALLS, "And", "Or", "Not"}
 
 
+_MAX_EXPR_LENGTH = 1000
+_MAX_AST_NODES = 250
+_MAX_LITERAL_INT = 10**15
+_SAFE_S_ATTRS = frozenset("Reals Integers Naturals Naturals0 Rationals Complexes EmptySet UniversalSet".split())
+_SAFE_INTERVAL_ATTRS = frozenset("open Lopen Ropen".split())
+_ALLOWED_CALL_KEYWORDS = frozenset("domain force deep".split())
+_SAFE_FUNCTIONS = frozenset(
+    "Eq Ne Lt Le Gt Ge And Or Not Interval FiniteSet Union Intersection Complement "
+    "sqrt cbrt root Abs abs sign floor ceiling sin cos tan cot asin acos atan log ln exp "
+    "simplify expand factor cancel apart together trigsimp radsimp powsimp Rational Integer Float "
+    "solveset solve Min Max Mod gcd lcm binomial factorial".split()
+)
+_SANDBOX_KNOWN_NAMES = _SAFE_FUNCTIONS | frozenset(
+    "x y z m n a b c d k t p q r u v x1 x2 "
+    "pi E oo zoo nan I S EmptySet UniversalSet Reals Integers Naturals Naturals0 Rationals True False".split()
+)
+_IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,31}$")
+_ALLOWED_NON_COMP_NODES = (
+    ast.Load,
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.Div,
+    ast.Pow,
+    ast.Mod,
+    ast.UAdd,
+    ast.USub,
+    ast.Tuple,
+    ast.List,
+    ast.keyword,
+)
+
+
+class _SandboxProbeTransformer(ast.NodeTransformer):
+    """Map non-sandbox symbol identifiers to ``x`` and ``None`` to ``Integer(0)`` for limit checks."""
+
+    def visit_Constant(self, node: ast.Constant) -> ast.expr:
+        if node.value is None:
+            return ast.parse("Integer(0)", mode="eval").body
+        return _ExactNumbers().visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+        return node
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        node.args = [self.visit(arg) for arg in node.args]
+        node.keywords = [ast.keyword(arg=kw.arg, value=self.visit(kw.value)) for kw in node.keywords]
+        return node
+
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        if node.id not in _SANDBOX_KNOWN_NAMES:
+            return ast.copy_location(ast.Name(id="x", ctx=ast.Load()), node)
+        return node
+
+
+def _is_safe_non_comparison_ast(body: ast.expr) -> bool:
+    """True when a non-comparison AST uses only safe algebraic constructs within sandbox bounds."""
+    if isinstance(body, ast.Constant) and body.value is False:
+        return False
+    nodes = list(ast.walk(body))
+    if len(nodes) > _MAX_AST_NODES:
+        return False
+    for node in nodes:
+        if isinstance(node, ast.expr) and _is_relation(node):
+            return False
+        if isinstance(node, ast.UnaryOp):
+            if not isinstance(node.op, (ast.UAdd, ast.USub)):
+                return False
+        elif isinstance(node, ast.BinOp):
+            if not isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow, ast.Mod)):
+                return False
+        elif isinstance(node, ast.Constant):
+            if node.value is None or isinstance(node.value, bool):
+                continue
+            if isinstance(node.value, int):
+                if abs(node.value) > _MAX_LITERAL_INT:
+                    return False
+            elif isinstance(node.value, float):
+                if not math.isfinite(node.value):
+                    return False
+            else:
+                return False
+        elif isinstance(node, ast.Name):
+            if node.id.startswith("_") or not _IDENT_RE.fullmatch(node.id):
+                return False
+        elif isinstance(node, ast.Attribute):
+            if node.attr.startswith("_") or not isinstance(node.value, ast.Name):
+                return False
+            if not (
+                (node.value.id == "S" and node.attr in _SAFE_S_ATTRS)
+                or (node.value.id == "Interval" and node.attr in _SAFE_INTERVAL_ATTRS)
+            ):
+                return False
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                if node.func.id not in _SAFE_FUNCTIONS:
+                    return False
+            elif isinstance(node.func, ast.Attribute):
+                if not (
+                    isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "Interval"
+                    and node.func.attr in _SAFE_INTERVAL_ATTRS
+                ):
+                    return False
+            else:
+                return False
+            if any(isinstance(arg, ast.Starred) for arg in node.args):
+                return False
+            if any(kw.arg is None or kw.arg not in _ALLOWED_CALL_KEYWORDS for kw in node.keywords):
+                return False
+        elif not isinstance(node, _ALLOWED_NON_COMP_NODES):
+            return False
+    return True
+
+
 class MathGate:
-    """Runs assertions in the backend sandbox and only accepts proven ones."""
+    """Runs assertions in the backend sandbox and classifies proven, unverifiable, and rejected checks."""
 
     def __init__(self, sandbox: SymPySandboxTool) -> None:
         self._sandbox = sandbox
@@ -166,6 +286,19 @@ class MathGate:
             return True, ""
         return False, f"evaluates to {result.result_str}"
 
+    def _safe_non_comparison(self, body: ast.expr) -> bool:
+        if not _is_safe_non_comparison_ast(body):
+            return False
+        try:
+            probe_body = _SandboxProbeTransformer().visit(copy.deepcopy(body))
+            ast.fix_missing_locations(probe_body)
+            result = self._sandbox.verify_sympy_check(ast.unparse(probe_body))
+        except Exception:
+            return False
+        if result.error or not result.verified:
+            return False
+        return result.result_str not in ("False", "zoo", "nan", "oo", "-oo")
+
     def check(self, expression: str) -> str:
         """Return an empty string when ``expression`` is proven, otherwise the reason it is not."""
         if not expression.strip():
@@ -173,13 +306,13 @@ class MathGate:
         try:
             tree = ast.parse(expression.strip().replace("^", "**"), mode="eval")
             comparisons = list(_conjuncts(tree.body))
-            for left, op, right in comparisons:
+            for left, _op, right in comparisons:
                 if _is_relation(left) or _is_relation(right):
                     return "compares relations instead of values"
-                if _is_trivial(left, right):
-                    return "trivially true, carries no information"
+            is_trivial = any(_is_trivial(left, right) for left, _op, right in comparisons)
+            # Evaluate every conjunct in SymPy BEFORE returning triviality so false checks (2 == 3) never count as trivial.
             for left, op, right in comparisons:
-                sides = [ast.unparse(_ExactNumbers().visit(side)) for side in (left, right)]
+                sides = [ast.unparse(_ExactNumbers().visit(copy.deepcopy(side))) for side in (left, right)]
                 if isinstance(op, ast.Eq):
                     passed, reason = self._equality(*sides)
                 elif isinstance(op, ast.NotEq):
@@ -192,11 +325,31 @@ class MathGate:
                     passed, reason = self._holds(f"({sides[0]}) {symbol} ({sides[1]})")
                 if not passed:
                     return f"sympy check failed: {reason}"
+            if is_trivial:
+                return "trivially true, carries no information"
         except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
             return f"unparseable sympy_check: {exc}"
         except Exception as exc:  # A broken sandbox must reject, not crash the job.
             return f"sandbox error: {type(exc).__name__}: {exc}"
         return ""
+
+    def classify(self, expression: str) -> tuple[GateStatus, str]:
+        """Return ``(status, reason)`` where ``status`` is verified, unverifiable, or rejected."""
+        reason = self.check(expression)
+        if not reason:
+            return "verified", ""
+        if reason in ("empty sympy_check", "trivially true, carries no information"):
+            return "unverifiable", reason
+        if reason == "unparseable sympy_check: check is not a comparison":
+            stripped = expression.strip()
+            if len(stripped) <= _MAX_EXPR_LENGTH:
+                try:
+                    tree = ast.parse(stripped.replace("^", "**"), mode="eval")
+                except Exception:
+                    return "rejected", reason
+                if self._safe_non_comparison(tree.body):
+                    return "unverifiable", reason
+        return "rejected", reason
 
 
 # --- Answer options -----------------------------------------------------------------------
@@ -350,6 +503,8 @@ class _Run:
         self.deid = deid
         self.gate = gate
         self.rejected: list[RejectedItem] = list(source.rejected)
+        self.pending_misconceptions: list[MisconceptionNode] = []
+        self.pending_problems: list[PreVerifiedProblem] = []
 
     def reject(
         self, kind: RejectedItemType, item_id: str, reason: str, item: BaseModel, at: Optional[float] = None
@@ -393,64 +548,122 @@ class _Run:
                 kept.append(cleaned)
         return kept
 
-    def claims(self) -> tuple[list[MathStepClaim], set[str]]:
-        """Return proven claims and the claim ids that assets may cite."""
+    def claims(self) -> tuple[list[MathStepClaim], set[str], set[str]]:
+        """Return proven claims, claim ids citable by verified items, and claim ids citable by pending theory items."""
         passed: list[MathStepClaim] = []
-        failed: list[tuple[MathStepClaim, MathStepClaim, str]] = []
+        unverifiable_clean: list[MathStepClaim] = []
+        failed: list[tuple[MathStepClaim, MathStepClaim, GateStatus, str]] = []
         for original in self.source.claims:
-            cleaned, reason = self.clean(original)
-            reason = reason or self.gate.check(cleaned.sympy_check if cleaned else "")
-            if reason:
-                failed.append((original, cleaned or original, reason))
-            elif cleaned:
+            cleaned, deid_reason = self.clean(original)
+            if cleaned is None:
+                failed.append((original, original, "rejected", deid_reason))
+                continue
+            status, reason = self.gate.classify(cleaned.sympy_check)
+            if status == "verified":
                 passed.append(cleaned)
+            else:
+                if status == "unverifiable":
+                    unverifiable_clean.append(cleaned)
+                failed.append((original, cleaned, status, reason))
 
         corrections = _correction_times(self.source.chunks)
-        citable = {claim.claim_id for claim in passed}
-        broken: set[str] = set()
-        for original, claim, reason in failed:
+        verified_citable = {claim.claim_id for claim in passed}
+        verified_broken: set[str] = set()
+        theory_citable = {claim.claim_id for claim in passed}
+        theory_broken: set[str] = set()
+        replacement_pool = [*passed, *unverifiable_clean]
+
+        for original, claim, status, reason in failed:
             start, limit = claim.timestamp_sec, claim.timestamp_sec + LOOKAHEAD_SEC + 1e-6
-            fixed = any(start < first and last <= limit for first, last in corrections) and any(
+            has_correction = any(start < first and last <= limit for first, last in corrections)
+            fixed_by_passed = has_correction and any(
                 later.group_key == claim.group_key and start < later.timestamp_sec <= limit for later in passed
             )
-            if fixed:
+            superseded_any = has_correction and any(
+                later.group_key == claim.group_key and start < later.timestamp_sec <= limit
+                for later in replacement_pool
+            )
+            if fixed_by_passed:
                 reason = f"superseded by the teacher's correction; {reason}"
-                citable.add(claim.claim_id)
+                verified_citable.add(claim.claim_id)
             else:
-                broken.add(claim.claim_id)
+                verified_broken.add(claim.claim_id)
+                if superseded_any:
+                    reason = f"superseded by the teacher's correction; {reason}"
+
+            if status == "unverifiable" and not superseded_any:
+                theory_citable.add(claim.claim_id)
+            else:
+                theory_broken.add(claim.claim_id)
+
             self.reject("claim", original.claim_id, reason, original, original.timestamp_sec)
-        # An id shared with an uncorrected claim is ambiguous, so nothing may cite it.
-        return passed, citable - broken
+        # An id shared with an uncorrected or hard-rejected claim is ambiguous, so nothing may cite it.
+        return passed, verified_citable - verified_broken, theory_citable - theory_broken
 
     def _sources(self, cited: list[str], citable: set[str]) -> str:
         return "" if set(cited) <= citable else "depends on a claim that is missing or was rejected"
 
-    def misconception(self, item: MisconceptionCandidate, citable: set[str]) -> Any:
+    def misconception(
+        self, item: MisconceptionCandidate, verified_citable: set[str], theory_citable: set[str]
+    ) -> Optional[MisconceptionNode]:
         cleaned, reason = self.clean(item)
-        if cleaned is not None:
-            reason = self._sources(cleaned.source_claim_ids, citable) or self.gate.check(cleaned.counterexample_check)
-            if not reason:
-                return cleaned.node.model_copy(update={"sympy_verified": True})
-        self.reject("misconception", item.node.node_id, reason, item)
+        if cleaned is None:
+            self.reject("misconception", item.node.node_id, reason, item)
+            return None
+
+        src_reason = self._sources(cleaned.source_claim_ids, verified_citable)
+        check_status, check_reason = self.gate.classify(cleaned.counterexample_check)
+        if not src_reason and check_status == "verified":
+            return cleaned.node.model_copy(update={"sympy_verified": True})
+
+        if set(cleaned.source_claim_ids) <= theory_citable and check_status in ("verified", "unverifiable"):
+            self.pending_misconceptions.append(cleaned.node.model_copy(update={"sympy_verified": False}))
+            return None
+
+        self.reject("misconception", item.node.node_id, src_reason or check_reason, item)
         return None
 
-    def problem(self, item: IsomorphicProblemCandidate, citable: set[str]) -> Any:
+    def problem(
+        self, item: IsomorphicProblemCandidate, verified_citable: set[str], theory_citable: set[str]
+    ) -> Optional[PreVerifiedProblem]:
         # Mini-diagnostics carry an answer key but no solution steps, so they cannot be proven.
         for diagnostic in item.problem.diagnostic_questions:
             self.reject("problem", diagnostic.diag_id, "diagnostic question has no verifiable solution", diagnostic)
         item = item.model_copy(update={"problem": item.problem.model_copy(update={"diagnostic_questions": []})})
 
         cleaned, reason = self.clean(item)
-        if cleaned is not None:
-            problem = cleaned.problem
-            reason = self._sources(cleaned.source_claim_ids, citable)
-            for step in problem.verified_steps:
-                if not reason and (failure := self.gate.check(step.sympy_check)):
-                    reason = f"step {step.step_id}: {failure}"
-            reason = reason or check_correct_option(problem, self.gate)
-            if not reason:
-                return problem.model_copy(update={"verified": True})
-        self.reject("problem", item.problem.problem_id, reason, item)
+        if cleaned is None:
+            self.reject("problem", item.problem.problem_id, reason, item)
+            return None
+
+        problem = cleaned.problem
+        src_reason = self._sources(cleaned.source_claim_ids, verified_citable)
+        step_results = [(step.step_id, *self.gate.classify(step.sympy_check)) for step in problem.verified_steps]
+        has_rejected_step = any(status == "rejected" for _, status, _ in step_results)
+        first_step_failure = next(
+            (f"step {step_id}: {failure}" for step_id, status, failure in step_results if status != "verified"),
+            "",
+        )
+        first_hard_failure = next(
+            (f"step {step_id}: {failure}" for step_id, status, failure in step_results if status == "rejected"),
+            "",
+        )
+        last_step_verified = bool(step_results) and step_results[-1][1] == "verified"
+        option_reason = check_correct_option(problem, self.gate) if last_step_verified else ""
+
+        if not src_reason and not first_step_failure and not option_reason:
+            return problem.model_copy(update={"verified": True})
+
+        if (
+            set(cleaned.source_claim_ids) <= theory_citable
+            and not has_rejected_step
+            and not option_reason
+        ):
+            self.pending_problems.append(problem.model_copy(update={"verified": False}))
+            return None
+
+        final_reason = first_hard_failure or option_reason or src_reason or first_step_failure
+        self.reject("problem", item.problem.problem_id, final_reason, item)
         return None
 
     def quarantine_records(self) -> list[dict[str, Any]]:
@@ -501,9 +714,9 @@ class VerifySanitizeStage(BasePipelineStage):
 
         deid = Deidentifier(context.settings.forbidden_terms)
         run = _Run(source, deid, MathGate(self._sandbox or get_default_sandbox()))
-        claims, citable = run.claims()
-        misconceptions = [run.misconception(item, citable) for item in source.misconceptions]
-        problems = [run.problem(item, citable) for item in source.problems]
+        claims, verified_citable, theory_citable = run.claims()
+        misconceptions = [run.misconception(item, verified_citable, theory_citable) for item in source.misconceptions]
+        problems = [run.problem(item, verified_citable, theory_citable) for item in source.problems]
         output = VerifiedAssets(
             job_id=source.job_id,
             source_teacher_id=source.source_teacher_id,
@@ -514,7 +727,7 @@ class VerifySanitizeStage(BasePipelineStage):
             pronunciations=run.keep_clean("pronunciation", source.pronunciations, "latex_pattern"),
             problems=[problem for problem in problems if problem is not None],
         )
-        # Last sweep over the exact JSON that will be written.
+        # Last sweep over the exact JSON that will be written (both verified assets and pending review queue).
         for field, kind in _ASSET_KINDS.items():
             kept = []
             for item in getattr(output, field):
@@ -523,9 +736,32 @@ class VerifySanitizeStage(BasePipelineStage):
                 else:
                     kept.append(item)
             setattr(output, field, kept)
+
+        clean_pending_misc: list[MisconceptionNode] = []
+        for node in run.pending_misconceptions:
+            unverified_node = node.model_copy(update={"sympy_verified": False})
+            if deid.leaks(unverified_node.model_dump(mode="json")):
+                run.reject("misconception", unverified_node.node_id, "identifying content found by the final sweep", unverified_node)
+            else:
+                clean_pending_misc.append(unverified_node)
+
+        clean_pending_problems: list[PreVerifiedProblem] = []
+        for prob in run.pending_problems:
+            unverified_prob = prob.model_copy(update={"verified": False})
+            if deid.leaks(unverified_prob.model_dump(mode="json")):
+                run.reject("problem", unverified_prob.problem_id, "identifying content found by the final sweep", unverified_prob)
+            else:
+                clean_pending_problems.append(unverified_prob)
+
         if deid.leaks(output.subject):
             raise RuntimeError("Subject contains identifying content.")
 
+        pending_queue = PendingTheoryQueue(
+            job_id=source.job_id,
+            misconceptions=clean_pending_misc,
+            problems=clean_pending_problems,
+        )
+        output.pending_count = pending_queue.total_count
         records = run.quarantine_records()
         output.rejected_count = len(records)
         teachers = {item.source_teacher_id for item in context.state_db.list_jobs()} | {source.source_teacher_id}
@@ -537,8 +773,10 @@ class VerifySanitizeStage(BasePipelineStage):
 
         quarantine_path = context.settings.quarantine_dir / f"{source.job_id}_rejected.json"
         atomic_write_json(quarantine_path, {"job_id": source.job_id, "rejected": records})
+        pending_path = context.settings.review_dir / f"{source.job_id}_pending.json"
+        atomic_write_json(pending_path, pending_queue)
         return StageExecutionResult(
             artifact=output,
             artifact_path=context.stage_artifact_path(self.stage_name),
-            extra_artifacts=[quarantine_path],
+            extra_artifacts=[quarantine_path, pending_path],
         )

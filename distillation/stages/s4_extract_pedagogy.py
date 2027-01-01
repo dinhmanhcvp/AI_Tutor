@@ -283,6 +283,78 @@ def _spoken_norm(text: str) -> str:
     return re.sub(r"\b10 (\d)\b", r"1\1", text)  # "mười hai" -> 12
 
 
+_GREEK_NAMES = {
+    "delta": ("đen ta", "đen-ta", "đenta", "delta"), "alpha": ("an pha", "anpha", "alpha"),
+    "beta": ("bê ta", "beta"), "gamma": ("gam ma", "gama", "gamma"),
+    "omega": ("ô mê ga", "ômêga", "omega"), "theta": ("thê ta", "tê ta", "theta"),
+    "lambda": ("lam đa", "lăm đa", "lambda"), "mu": ("muy", "mu"), "pi": ("pi",),
+    "phi": ("phi",), "rho": ("rô", "rho"), "sigma": ("xích ma", "xíchma", "sigma"),
+    "tau": ("tau",), "epsilon": ("ép xi lon", "epsilon"), "eta": ("ê ta", "eta"),
+}
+_GREEK_RULES = sorted(
+    ((name, key) for key, names in _GREEK_NAMES.items() for name in names), key=lambda r: -len(r[0])
+)
+
+
+_SKIP_COMMANDS = frozenset(
+    "frac dfrac tfrac cdot times div left right sqrt vec overrightarrow Rightarrow implies to quad qquad "
+    "pm le ge leq geq ne neq approx text mathrm mathbf begin end cases".split()
+)
+
+
+def _latex_tokens(latex: str) -> Optional[list[str]]:
+    """Variables, numbers and Greek letters of a formula, in order; whitelisted commands and operators are skipped.
+
+    None means reject: a command outside the whitelist and the Greek table, text other than one letter, or a
+    formula with no variable or number (only a lone `=` or whitelisted command such as `\\sqrt` gives an empty list).
+    """
+    lone = re.fullmatch(r"\s*\\([A-Za-z]+)\s*", latex)
+    if lone and lone[1] in _SKIP_COMMANDS - {"text", "mathrm", "mathbf", "begin", "end"}:
+        return []
+    bad = False
+
+    def text_letter(match: re.Match[str]) -> str:
+        nonlocal bad
+        body = match[1].strip()
+        if not re.fullmatch(r"[A-Za-z]", body):
+            bad = True
+            return " "
+        return f" \u00a7{body.lower()} "
+
+    latex = re.sub(r"\\(?:text|mathrm|mathbf)\s*\{([^{}]*)\}", text_letter, latex)
+    latex = re.sub(r"\\(?:begin|end)\s*\{[^{}]*\}|\\sqrt\s*\[[^\]]*\]", " ", latex)
+    if bad:
+        return None
+    tokens: list[str] = []
+    for match in re.finditer(r"\\([A-Za-z]+)|\u00a7([a-z])|([A-Za-z])|(\d+)", latex):
+        if match[1]:
+            if match[1].lower() in _GREEK_NAMES:
+                tokens.append("greek:" + match[1].lower())
+            elif match[1] not in _SKIP_COMMANDS:
+                return None
+        else:
+            tokens.append(match[2] or (match[3] or "").lower() or match[4])
+    return tokens or ([] if latex.strip() == "=" else None)
+
+
+def _spoken_tokens(spoken: str) -> list[str]:
+    """Same kind of tokens read from Vietnamese speech; 'bình phương' is 2, 'lập phương' is 3."""
+    text = unicodedata.normalize("NFC", spoken).casefold()
+    text = re.sub(r"căn bậc (?:hai|ba)|\bcăn\b", " ", text)
+    for name, key in _GREEK_RULES:
+        text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", f" greek{key} ", text)
+    text = _spoken_norm(text)
+    text = re.sub(r"\bbình phương\b", " 2 ", text)
+    text = re.sub(r"\blập phương\b", " 3 ", text)
+    tokens: list[str] = []
+    for word in text.split():
+        if word.startswith("greek") and word[5:] in _GREEK_NAMES:
+            tokens.append("greek:" + word[5:])
+        elif word.isdigit() or (len(word) == 1 and word.isascii() and word.isalpha()):
+            tokens.append(word)
+    return tokens
+
+
 def _squash(latex: str) -> str:
     return re.sub(r"\s+", "", latex)
 
@@ -479,6 +551,11 @@ class _Run:
             return "latex_pattern is not in newly_written_latex"
         if not spoken or f" {spoken} " not in self.spoken_before(chunk.keyframe_timestamp_sec):
             return "spoken_vi was not said between the previous keyframe and 3 s after this one"
+        written = _latex_tokens(data.latex_pattern)
+        if written is None:
+            return "latex_pattern has an unknown command, non-letter text, or no variable or number"
+        if written != _spoken_tokens(data.spoken_vi):
+            return "spoken_vi does not read the variables and numbers of latex_pattern"
         key = _stable_id("pron", self.job_id, pattern, spoken)
         entry = MathPronunciationEntry(**data.model_dump(), frequency=1, approved=False)
         self.pronunciations.setdefault(key, entry)
