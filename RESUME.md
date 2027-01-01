@@ -2,8 +2,8 @@ Bạn tiếp quản dự án AI Tutor tại `C:\Users\Admin\Desktop\AI\Tutor`. T
 
 Đọc `CLAUDE.md`, `AGENTS.md`, `HANDOFF.md` trước, rồi làm đúng vai trò điều phối: agent khác viết mã, bạn kiểm thử đầu vào, đầu ra và cập nhật handoff. Tốn ít token nhất có thể: không đọc cả file mã. Tôi cho phép commit và push phần ĐÃ nghiệm thu lên `origin main`, không force push.
 
-1. Chạy `git status`, `git log --oneline -5` và `~/.gemini/bin/agy.exe usage`. Việc dở là các dòng DOING trong bảng của `HANDOFF.md`; file chưa commit là phần chưa nghiệm thu.
-2. Giao việc cho Antigravity bằng `bash scripts/dispatch.sh <task> <model>`. Antigravity hết hạn mức thì giao cho subagent Claude: Sonnet effort medium cho tính năng theo spec rõ, Opus effort medium cho bảo mật và kiến trúc. Các task chạy song song không được chung file.
+1. Chạy `git status` và `git log --oneline -5`. Việc dở là các dòng DOING trong bảng của `HANDOFF.md`; file chưa commit là phần chưa nghiệm thu.
+2. Giao việc cho subagent Claude, không dùng Antigravity. Cách chọn model và effort ở `CLAUDE.md`.
 3. Task xong: chạy `python scripts/gate.py`, rồi tự thử đối kháng ngoài test của agent. Bộ thử có sẵn ở `distillation/workspace/probe/` (cách chạy ở cuối `HANDOFF.md`).
 4. Đạt thì chạy gate trên bản sạch (`git archive HEAD` cộng đúng file của task), commit đúng file đó, cập nhật `HANDOFF.md` và mục 8 của `CONTEXT.md`, push. Không đạt thì trả lại agent kèm cách tái hiện, tối đa 2 vòng.
 5. Thứ tự việc:
