@@ -283,8 +283,12 @@ def test_a_question_asked_again_after_its_answer_is_not_answered_twice(sample_pr
         return []
 
     _, summary, blocks, _ = _run(sample_problem_bank, script, poll=60)
-    answers = _chat_blocks(blocks) + [b for b in blocks if "_qa_" in b.block_id]
+    chat = _chat_blocks(blocks)
+    reminders = [b for b in chat if "xem lại bước 1." in b.display_text]
+    answers = [b for b in chat if b not in reminders] + [b for b in blocks if "_qa_" in b.block_id]
     assert len(asked) >= 4 and len(answers) == 1 and summary.clusters_answered == 1
+    assert len(reminders) == 1 and blocks.index(answers[0]) < blocks.index(reminders[0])
+    assert summary.chat_read == summary.chat_answered + summary.chat_deferred + summary.chat_cancelled
 
 
 def test_wellbeing_without_diacritics_is_told_apart_from_slowly():

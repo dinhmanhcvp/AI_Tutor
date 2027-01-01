@@ -203,6 +203,8 @@ class StreamHarness:
 
         self.chat_host = ChatHost()
         self._held_clusters: set[str] = set()
+        self._explained_clusters: set[str] = set()  # answered on air, not just passed to the mentor
+        self._reminded_clusters: set[str] = set()
         self._chat_seq = 0
 
         # Off-topic questions: solved answers waiting for a QA window, and the once-per-problem deferral line
@@ -637,7 +639,17 @@ class StreamHarness:
                 not self.mentor_approval_required or cluster.status == "APPROVED"
             )
 
-        batch = host.select(self.clock.now_ms(), _eligible)
+        def _asked_again(c: Candidate) -> bool:
+            cluster = self.triage_engine.find_cluster(c.comment_id) if c.kind == "question" else None
+            return (
+                cluster is not None
+                and cluster.problem_id == problem.problem_id
+                and cluster.cluster_id in self._explained_clusters - self._reminded_clusters
+            )
+
+        # Someone who was not answered yet always comes before a reminder.
+        now = self.clock.now_ms()
+        batch = host.select(now, _eligible) or ([] if before_lock else host.select(now, _asked_again))
         if not batch:
             return False
         ids = [c.comment_id for c in batch]
@@ -652,6 +664,12 @@ class StreamHarness:
                 assert cluster is not None
                 ids = list(cluster.comment_ids)
                 names = list(cluster.safe_usernames)
+                if cluster.cluster_id in self._explained_clusters:
+                    self._reminded_clusters.add(cluster.cluster_id)
+                    step_ids = [s.step_id for s in problem.verified_steps]
+                    step = cluster.referenced_step_id
+                    where = f"bước {step_ids.index(step) + 1}" if step in step_ids else "phần lời giải"
+                    kind, names, cluster = "again", [batch[0].name], None
             if cluster is not None and not before_lock:
                 verdict = await self.clock.wait_for(self._verdict_for(cluster, problem), timeout=QA_ANSWER_WAIT_SEC)
                 ans = await self.tutor_agent.answer_question(
@@ -673,7 +691,7 @@ class StreamHarness:
                     text = host.line("hold", names)
                 else:
                     # the step just taught; in the transition it belongs to the problem just closed
-                    text = host.line(kind, names, taught[-1].key_point if taught else "")
+                    text = host.line(kind, names, where if kind == "again" else taught[-1].key_point if taught else "")
                 spec = self.tutor_agent.build_chat_block(
                     f"blk_chat_{self._chat_seq}",
                     expected.value,
@@ -710,6 +728,7 @@ class StreamHarness:
         host.resolve(ids, outcome_name)
         if cluster is not None and not before_lock:
             self.triage_engine.update_cluster_status(cluster.cluster_id, "ANSWERED")
+            self._explained_clusters.add(cluster.cluster_id)
             self.clusters_answered += 1
         return True
 
@@ -1052,6 +1071,8 @@ class StreamHarness:
                 self.chat_host.resolve(cluster.comment_ids, "cancelled", "operator_skip")
             else:
                 self.chat_host.resolve(cluster.comment_ids, "deferred" if ans.escalated_to_mentor else "answered")
+                if not ans.escalated_to_mentor:
+                    self._explained_clusters.add(cluster.cluster_id)
 
         escalated = sum(ans.escalated_to_mentor for _, ans in aired)
         self.clusters_escalated += escalated

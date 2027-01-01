@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from app.core.comment_triage import CommentTriageEngine, parse_poll_vote
 from app.schemas.comment import RawChatComment
 from app.schemas.problem import ProblemBank
@@ -258,3 +260,11 @@ def test_parse_poll_vote_rejects_ambiguous_others_and_geometry() -> None:
     )
     for text in non_votes:
         assert parse_poll_vote(text) is None, f"False vote parsed from: {text!r}"
+
+
+@pytest.mark.parametrize("text, vote", [
+    ("em ra a", "A"), ("Em ra b", "B"), ("ra c", "C"), ("mình cũng ra d", "D"), ("dạ em ra a thầy ơi", "A"),
+    ("em ra ạ", None), ("em ra ngoài a", None), ("anh em ra a", None), ("bạn An ra a", None), ("em ra a = 2", None),
+])
+def test_my_result_is_a_vote_but_leaving_or_someone_else_is_not(text, vote):
+    assert parse_poll_vote(text) == vote

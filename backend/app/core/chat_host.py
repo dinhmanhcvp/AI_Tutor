@@ -153,6 +153,12 @@ TEMPLATES: dict[str, tuple[str, ...]] = {
         "{Who} thắc mắc bước đó, thầy nói gọn nhé: {point}",
         "Trả lời nhanh cho {who} luôn: {point}",
     ),
+    "again": (  # the question was explained on air a moment ago
+        "{Who} hỏi lại câu thầy vừa giải thích rồi, em xem lại {point}",
+        "Thầy thấy {who} hỏi, câu này mình vừa nói xong, em xem lại {point}",
+        "{Who} vào sau đúng không, ý này thầy vừa giảng, em xem lại {point}",
+        "Câu này thầy vừa trả lời rồi nha, {who} xem lại giúp thầy {point}",
+    ),
     "hold": (
         "{Who} hỏi đáp án, thầy chưa bật mí đâu, hết giờ mình chốt nhé.",
         "Thầy thấy {who} muốn dò đáp án, cứ giữ lựa chọn đó, lát mình chốt chung.",

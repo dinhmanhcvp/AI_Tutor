@@ -601,7 +601,8 @@ _PV_OTHER_PERSON_RE = re.compile(
 )
 _PV_HYPOTHETICAL_RE = re.compile(r"\b(?:neu|gia\s*su|tuong|thu)\b")
 _PV_CUE_BEFORE_RE = re.compile(
-    r"(?:chon|chot|khoanh|vote|nghi|dap\s*an|phuong\s*an|theo\s*em|chac\s*chan(?:\s+la)?|(?:tinh|giai|lam)\s+(?:ra|duoc))"
+    r"(?:chon|chot|khoanh|vote|nghi|dap\s*an|phuong\s*an|theo\s*em|chac\s*chan(?:\s+la)?|(?:tinh|giai|lam)\s+(?:ra|duoc)|"
+    r"(?:^|(?<!ban )(?<!anh )(?<!chi )\b(?:em|e|minh)\s+)(?:cung\s+)?ra)"
     r"(?:\s*[:\-,])?(?:\s+(?:la|cau|y|so))*\s*[:\-]?\s*$"
 )
 _PV_SELF_WORDS = frozenset(
