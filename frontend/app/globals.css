@@ -1,0 +1,60 @@
+@import "tailwindcss";
+
+@theme {
+  --color-paper: #fcfbf5;
+  --color-desk: #ece7d8;
+  --color-rule: #d9e2ef;
+  --color-ink: #1b2b57;
+  --color-soft: #4c5878;
+  --color-pen: #b91c1c;
+  --color-ok: #166534;
+  --color-marker: #ffe56b;
+}
+
+/* --font-sans comes from next/font in layout.tsx. */
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  line-height: 1.5;
+}
+
+/* KaTeX fonts have no Vietnamese letters. */
+.katex .text,
+.katex .text .textrm {
+  font-family: var(--font-sans);
+}
+
+/* Break inside a formula only when it is wider than the whole line. */
+.formula {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.grid-paper {
+  background-color: var(--color-paper);
+  background-image:
+    linear-gradient(var(--color-rule) 1px, transparent 1px),
+    linear-gradient(90deg, var(--color-rule) 1px, transparent 1px);
+  background-size: var(--cell, 20px) var(--cell, 20px);
+}
+
+:focus-visible {
+  outline: 3px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+button:not(:disabled),
+label:has(input:not(:disabled)),
+summary {
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

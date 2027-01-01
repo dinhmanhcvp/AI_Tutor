@@ -549,16 +549,16 @@ class TutorPersonaAgent:
             mood = "surprised"
             text = (
                 f"Đã khóa bình chọn với {snapshot.total_votes} lượt vote! "
-                f"Có tới {trap_pct} phần trăm các bạn chọn phương án bẫy {trap_opt}, "
-                f"trong khi đáp án chính xác là {correct_opt} với {correct_pct} phần trăm! "
+                f"Có tới {trap_pct:.0f} phần trăm các bạn chọn phương án bẫy {trap_opt}, "
+                f"trong khi đáp án chính xác là {correct_opt} với {correct_pct:.0f} phần trăm! "
                 f"{problem.trap_explanation}"
             )
         else:
             mood = "celebrating"
             text = (
                 f"Đã khóa bình chọn với {snapshot.total_votes} lượt vote! "
-                f"Tuyệt vời, {correct_pct} phần trăm các em chọn đúng đáp án {correct_opt}, "
-                f"chỉ có {trap_pct} phần trăm rơi vào phương án bẫy {trap_opt}. "
+                f"Tuyệt vời, {correct_pct:.0f} phần trăm các em chọn đúng đáp án {correct_opt}, "
+                f"chỉ có {trap_pct:.0f} phần trăm rơi vào phương án bẫy {trap_opt}. "
                 f"{problem.trap_explanation}"
             )
 
