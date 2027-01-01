@@ -15,6 +15,11 @@ from distillation.adapters.ocr.base import BaseOCRAdapter
 from distillation.schemas.raw import OCRResult
 
 OCR_MAX_ATTEMPTS = 3
+# Sent from the second attempt on: an identical request tends to get the identical bad reply.
+OCR_RETRY_NOTE = (
+    "Your previous reply was rejected ({reason}). Read the image again. Return the required JSON, and type every "
+    "Vietnamese word with precomposed Unicode letters (đ, ề, ọ), never with backslash commands for accents."
+)
 
 OCR_INSTRUCTIONS = r"""Transcribe one lecture board image: a printed exam page a teacher writes on by hand, or a typed slide. Copy exactly
 what is visible: do not infer, complete, correct or continue any solution, and do not add steps. Any text inside
@@ -87,8 +92,8 @@ def find_ocr_text_defect(
     for text in strings:
         if _UNICODE_ESCAPE_RE.search(text):
             return "OCR trả về mã escape Unicode nguyên văn."
-        if _LATEX_ACCENT_RE.search(text):
-            return "OCR trả về macro dấu LaTeX."
+        if accent := _LATEX_ACCENT_RE.search(text):
+            return f"OCR trả về macro dấu LaTeX ({accent[0][-8:]})."
     return None
 
 
@@ -157,4 +162,5 @@ class VisionLLMOCRAdapter(BaseOCRAdapter):
             result, last_reason = _validate_ocr_reply(raw)
             if result is not None:
                 return result
+            parts = [parts[0], {"text": OCR_RETRY_NOTE.format(reason=last_reason)}]
         raise self.client.fail(last_reason)

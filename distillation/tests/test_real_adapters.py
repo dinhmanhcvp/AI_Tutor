@@ -292,6 +292,17 @@ def test_ocr_rejects_latex_accents_and_literal_u_escapes_without_leaking_body(tm
     assert "Th\\^ay_Bi_Mat" not in msg and "Th\\u1ea7y_Bi_Mat" not in msg and KEY not in msg
 
 
+def test_ocr_retry_tells_the_model_what_was_wrong(tmp_path):
+    image = tmp_path / "kf.png"
+    image.write_bytes(b"png-bytes")
+    seen = []
+    c = client(reply({**BOARD, "annotations": [r"\dj\`e Bi_Mat"]}), reply(BOARD), seen=seen)
+    assert VisionLLMOCRAdapter(c).extract_board(image).board_latex_lines == BOARD["board_latex_lines"]
+    first, second = (json.loads(r.content)["contents"][0]["parts"] for r in seen)
+    assert len(first) == 1 and second[0] == first[0]
+    assert r"\dj" in second[1]["text"] and "Bi_Mat" not in second[1]["text"]
+
+
 def test_ocr_decodes_literal_unicode_escapes_in_one_call(tmp_path):
     image = tmp_path / "kf.png"
     image.write_bytes(b"png-bytes")
