@@ -168,6 +168,7 @@ def test_stage_never_sees_raw_comments_but_studio_does(server):
         with client.websocket_connect("/ws/studio", headers=ORIGIN) as studio:
             login(studio)
             assert studio.receive_json()["event"] == stage.receive_json()["event"] == "FSM_STATE_CHANGED"
+            assert studio.receive_json()["event"] == "STUDIO_SNAPSHOT"
             for name in STUDIO_ONLY:
                 client.portal.call(hub.push_event, name, {"raw_text": "bí mật"})
             client.portal.call(hub.push_event, "POLL_UPDATED", {"total_votes": 1})
@@ -219,6 +220,7 @@ def test_bad_messages_get_short_errors_and_keep_the_connection(server):
     client, _ = server
     with client.websocket_connect("/ws/studio", headers=ORIGIN) as ws:
         login(ws).receive_json()
+        assert ws.receive_json()["event"] == "STUDIO_SNAPSHOT"
         bad = ["{", "[]", "x" * 9000, event("BLOCK_PLAYBACK_FINISHED", block_id="b1"),
                event("OPERATOR_COMMAND", command="RM_RF"), event("OPERATOR_COMMAND", command="PAUSE")]
         for text in bad:

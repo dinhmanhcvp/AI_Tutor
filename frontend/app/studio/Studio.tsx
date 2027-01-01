@@ -2,11 +2,11 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { Prose } from "../../components/MathText.tsx";
-import { num } from "../../lib/protocol.ts";
+import { Latex, Prose } from "../../components/MathText.tsx";
+import { num, objects, str } from "../../lib/protocol.ts";
 import type { Json } from "../../lib/protocol.ts";
-import { formatElapsed, mentorReason, openQuestions, phaseLabel, questionStatus, running, STEPS } from "../../lib/studio.ts";
-import type { StudioState } from "../../lib/studio.ts";
+import { chosenIds, formatElapsed, mentorReason, move, openQuestions, phaseLabel, questionStatus, running, STEPS } from "../../lib/studio.ts";
+import type { Choice, StudioState } from "../../lib/studio.ts";
 import { useStudio } from "./useStudio.ts";
 import type { Send } from "./useStudio.ts";
 
@@ -229,11 +229,122 @@ function Telemetry({ data }: { data: Json }) {
   );
 }
 
+interface Problem {
+  statement: string;
+  subject: string;
+  verified: boolean;
+}
+
+const MODES = [
+  ["TRAP_HUNT", "Săn bẫy", "Các em bình chọn A, B, C, D trước, rồi thầy chỉ ra cái bẫy."],
+  ["EXAM_WALKTHROUGH", "Chữa đề", "Thầy giải lần lượt từng câu, không bình chọn."],
+] as const;
+
+/** Before going on air: which problems, in what order, which kind of session. */
+function Setup({ token, online, label, send, error }: { token: string; online: boolean; label: string; send: Send; error?: string }) {
+  const [problems, setProblems] = useState<Map<string, Problem> | null>(null);
+  const [order, setOrder] = useState<Choice[]>([]);
+  const [mode, setMode] = useState("");
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!online) return;
+    let alive = true;
+    // A header value cannot hold every character; the server reads these bytes as UTF-8.
+    const code = String.fromCharCode(...new TextEncoder().encode(token));
+    fetch("/api/problems", { headers: { Authorization: `Bearer ${code}` } })
+      .then(async (r) => {
+        if (!r.ok) throw new Error(String(r.status));
+        const body = (await r.json()) as { problems?: unknown; stream_mode?: unknown };
+        if (!alive) return;
+        const map = new Map(
+          objects(body.problems).map((p) => [str(p.problem_id), { statement: str(p.statement_latex), subject: str(p.subject), verified: p.verified === true }]),
+        );
+        setProblems(map);
+        setOrder([...map].map(([id, p]) => ({ id, on: p.verified })));
+        setMode(str(body.stream_mode));
+        setFailed(false);
+      })
+      .catch(() => alive && setFailed(true));
+    return () => void (alive = false);
+  }, [token, online]);
+
+  const ids = chosenIds(order);
+  const loading = !problems && !failed;
+  return (
+    <div className="mt-3">
+      {problems && (
+        <>
+          <fieldset>
+            <legend className="font-bold">Kiểu buổi học</legend>
+            {MODES.map(([value, name, about]) => (
+              <label key={value} className="flex min-h-11 items-center gap-2">
+                <input type="radio" name="mode" className="size-5 shrink-0" checked={mode === value} onChange={() => setMode(value)} />
+                <span>
+                  <strong>{name}</strong>. {about}
+                </span>
+              </label>
+            ))}
+          </fieldset>
+          <h3 className="mt-3 font-bold">
+            Câu sẽ chữa ({ids.length}/{order.length}), theo thứ tự từ trên xuống
+          </h3>
+          <ol className="mt-1 max-h-96 overflow-y-auto border border-[#c9cfdd] bg-white">
+            {order.map((c, i) => {
+              const p = problems.get(c.id)!;
+              return (
+                <li key={c.id} className="flex items-center gap-2 border-b border-[#c9cfdd] px-3 py-2">
+                  <label className="flex min-h-11 min-w-0 flex-1 items-center gap-3">
+                    <input
+                      type="checkbox"
+                      className="size-5 shrink-0"
+                      checked={c.on}
+                      disabled={!p.verified}
+                      onChange={(e) => setOrder(order.map((x) => (x.id === c.id ? { ...x, on: e.target.checked } : x)))}
+                    />
+                    <span className="min-w-0">
+                      <span className="block overflow-x-auto overflow-y-hidden py-1">
+                        <Latex tex={p.statement} />
+                      </span>
+                      <span className="text-sm text-soft">
+                        {p.subject}
+                        {!p.verified && <strong className="text-pen">. Chưa kiểm chứng nên chưa phát được</strong>}
+                      </span>
+                    </span>
+                  </label>
+                  <button type="button" className={plain} disabled={i === 0} aria-label={`Đưa câu ${i + 1} lên trên`} onClick={() => setOrder(move(order, i, -1))}>
+                    ↑
+                  </button>
+                  <button type="button" className={plain} disabled={i === order.length - 1} aria-label={`Đưa câu ${i + 1} xuống dưới`} onClick={() => setOrder(move(order, i, 1))}>
+                    ↓
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+          {ids.length === 0 && <p className="mt-1 font-semibold text-pen">Chọn ít nhất một câu để bắt đầu.</p>}
+        </>
+      )}
+      {failed && <p className="text-sm font-semibold">Không tải được danh sách câu. Nếu bắt đầu bây giờ, buổi sẽ phát cả ngân hàng đề.</p>}
+      {loading && <p className="text-sm text-soft">Đang tải danh sách câu.</p>}
+      <ConfirmButton
+        className={`${primary} mt-3`}
+        disabled={!online || loading || (problems !== null && ids.length === 0)}
+        ask="Bấm lần nữa để lên sóng"
+        onConfirm={() => send("START", "start", problems ? { problemIds: ids, streamMode: mode || undefined } : {})}
+      >
+        {label}
+      </ConfirmButton>
+      <Refusal text={error} />
+    </div>
+  );
+}
+
 const TABS = ["questions", "mentor", "blocked"] as const;
 
 export function Studio() {
   const mutedAt = useRef(-Infinity);
-  const { link, wrongCode, state, signIn, send, hideMentor, dismissNotice } = useStudio();
+  const { link, wrongCode, token, state, signIn, send, hideMentor, dismissNotice } = useStudio();
   const [tab, setTab] = useState<(typeof TABS)[number]>("questions");
 
   if (link === "signed-out") return <SignIn wrongCode={wrongCode} onSubmit={signIn} />;
@@ -356,10 +467,7 @@ export function Studio() {
                     <p className="mt-1">Mở trang sân khấu trong OBS trước, rồi bấm nút dưới đây. Thầy sẽ chào và vào câu đầu tiên.</p>
                   </>
                 )}
-                <ConfirmButton className={`${primary} mt-3`} disabled={!online} ask="Bấm lần nữa để lên sóng" onConfirm={() => send("START", "start")}>
-                  {state.ended ? "Bắt đầu buổi mới" : "Bắt đầu buổi phát"}
-                </ConfirmButton>
-                <Refusal text={state.errors.start} />
+                <Setup token={token ?? ""} online={online} label={state.ended ? "Bắt đầu buổi mới" : "Bắt đầu buổi phát"} send={send} error={state.errors.start} />
               </section>
             )}
 

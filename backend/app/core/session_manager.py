@@ -6,7 +6,7 @@ import asyncio
 import logging
 import uuid
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from app.adapters.chat.base import BaseChatAdapter
 from app.adapters.factory import create_chat_adapter, create_llm_adapter, create_tts_adapter
@@ -80,12 +80,14 @@ class SessionManager:
         self.harness: Optional[StreamHarness] = None
         self.task: Optional[asyncio.Task[None]] = None
         self._ingestion_reported = False
+        self._started_ms: Optional[int] = None
+        self._last_ended: Optional[dict[str, str]] = None
 
     @property
     def running(self) -> bool:
         return self.task is not None and not self.task.done()
 
-    def start(self) -> None:
+    def start(self, problem_ids: Optional[list[str]] = None, stream_mode: Optional[str] = None) -> None:
         """Synchronous on purpose: two START commands cannot interleave."""
         if self.running:
             raise SessionError("Đang có một phiên chạy.")
@@ -94,6 +96,18 @@ class SessionManager:
         except (OSError, ValueError):
             logger.exception("problem bank unreadable")
             raise SessionError("Không đọc được ngân hàng đề.") from None
+        # Numbered by bank position, so a short link stays the same whichever problems are picked.
+        public = str(getattr(self.settings, "public_web_url", "")).split("://")[-1].rstrip("/")
+        links = {p.problem_id: f"{public}/c/{n}" for n, p in enumerate(problems, start=1)} if public else {}
+        if problem_ids:
+            bank = {p.problem_id: p for p in problems}
+            unknown = [i for i in problem_ids if i not in bank]
+            if unknown:
+                raise SessionError(f"Không có đề: {', '.join(unknown)[:200]}")
+            if len(set(problem_ids)) != len(problem_ids):
+                raise SessionError("Một đề được chọn hai lần.")
+            problems = [bank[i] for i in problem_ids]
+        settings = self.settings.model_copy(update={"stream_mode": stream_mode}) if stream_mode else self.settings
         unverified = [p.problem_id for p in problems if not p.verified]
         if unverified:
             raise SessionError(f"Có đề chưa kiểm chứng: {', '.join(unverified)[:200]}")
@@ -104,7 +118,7 @@ class SessionManager:
         try:
             llm = self._llm_factory(self.settings)
             harness = build_harness(
-                self.settings,
+                settings,
                 problems,
                 self.clock,
                 self._chat_factory(self.settings, self.clock),
@@ -120,14 +134,17 @@ class SessionManager:
             # Our factories raise these two with a readable, secret-free reason.
             detail = f": {exc}" if isinstance(exc, (NotImplementedError, RuntimeError)) else ""
             raise SessionError(f"Không khởi tạo được phiên ({type(exc).__name__}{detail})"[:300]) from None
+        harness.tutor_agent.check_links = links
         self.harness = harness
         self._ingestion_reported = False
+        self._started_ms = self.clock.now_ms()
+        self._last_ended = None
         self.stage.begin_session(session_id)
         self.task = asyncio.create_task(self._run(harness, llm), name="tutor-session")
 
     async def command(self, payload: OperatorCommandPayload) -> None:
         if payload.command == "START":
-            self.start()
+            self.start(payload.problem_ids, payload.stream_mode)
             return
         if not self.running or self.harness is None:
             raise SessionError("Chưa có phiên nào chạy.")
@@ -139,6 +156,32 @@ class SessionManager:
             await self.harness.handle_operator_command(payload)
         except (InvalidTransitionError, ValueError) as exc:
             raise SessionError(str(exc)[:200]) from None
+
+    def snapshot(self) -> dict[str, Any]:
+        """Everything a studio that joins late needs; carries raw viewer text, never send it to a stage."""
+        harness, running = self.harness, self.running
+        data: dict[str, Any] = {
+            "paused": False, "approval": None, "started_at_ms": None, "questions": [],
+            "mentor": [], "blocked": [], "blocked_total": 0, "ended": self._last_ended,
+        }
+        if harness is None:
+            return data
+        triage = harness.triage_engine
+        # shortcut: 200 non-urgent rows, the studio keeps no more than that.
+        mentor = sorted(triage.get_mentor_queue(), key=lambda e: not e.reason.startswith("urgent_wellbeing"))
+        urgent = sum(e.reason.startswith("urgent_wellbeing") for e in mentor)
+        blocked = triage.get_moderation_logs()
+        data["mentor"] = [e.model_dump() for e in mentor[: urgent + 200]]
+        data["blocked"] = [e.model_dump() for e in blocked[-50:]]
+        data["blocked_total"] = len(blocked)
+        if running:
+            data["paused"] = harness.fsm.is_paused or harness.fsm.pause_requested
+            data["approval"] = harness.mentor_approval_required
+            data["started_at_ms"] = self._started_ms
+            if harness.fsm.is_playing:
+                top = triage.get_top_question_clusters(harness.current_problem.problem_id, limit=5)
+                data["questions"] = [c.model_dump() for c in top]
+        return data
 
     async def stop(self, grace_sec: float = 5.0) -> None:
         """Server shutdown: ask politely, then cancel; `_run` exports the report either way."""
@@ -190,6 +233,7 @@ class SessionManager:
             logger.exception("report export failed")
             detail["report_error"] = type(exc).__name__
         finally:
+            self._last_ended = {"status": status, **detail}
             self.stage.end_session(status, **detail)
         try:
             harness.triage_engine.close()

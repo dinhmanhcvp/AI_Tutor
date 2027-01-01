@@ -99,6 +99,10 @@
 .tall .waiting p { font-size: 72px; }
 .tall .invite img { width: 560px; height: 560px; }
 .tall .invite p { font-size: 54px; }
+.invite.with-link img { width: 500px; height: 500px; }
+.invite p.short-link { margin-top: 20px; font-size: 36px; font-weight: 400; }
+.short-link strong { display: block; font-size: 52px; font-weight: 700; overflow-wrap: anywhere; }
+.tall .invite p.short-link { font-size: 38px; }
 
 @keyframes wipe { from { clip-path: inset(-20px 100% -20px -20px); } to { clip-path: inset(-20px); } }
 @keyframes swipe { from { background-size: 0 100%; background-repeat: no-repeat; } to { background-size: 100% 100%; background-repeat: no-repeat; } }

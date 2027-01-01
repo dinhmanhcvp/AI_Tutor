@@ -1,5 +1,5 @@
 /** What the operator sees, as a pure function of the messages received and the buttons pressed. */
-import { num, objects, str } from "./protocol.ts";
+import { isObject, num, objects, str } from "./protocol.ts";
 import type { Json, WsMessage } from "./protocol.ts";
 
 export type Command =
@@ -46,13 +46,25 @@ export interface StudioState {
   paused: boolean;
   /** Refusals, keyed by the control that caused them; "" when it is not known. */
   errors: Record<string, string>;
-  last: { control: string; command: Command; target: string; at: number } | null;
+  /** Commands waiting for their COMMAND_RESULT, with what to put back if refused. */
+  pending: Record<string, Pending>;
+  /** Mentor rows put away on this page. */
+  hidden: string[];
+}
+
+interface Pending {
+  control: string;
+  command: Command;
+  target: string;
+  paused: boolean;
+  approval: boolean | null;
+  decision: string | undefined;
 }
 
 export const initialStudio: StudioState = {
   sessionId: "none", phase: "IDLE", problemNumber: null, startedAtMs: null, clockOffsetMs: 0, speech: "",
   questions: [], decisions: {}, mentor: [], blocked: [], blockedTotal: 0, telemetry: null, ended: null,
-  approval: null, paused: false, errors: {}, last: null,
+  approval: null, paused: false, errors: {}, pending: {}, hidden: [],
 };
 
 export const STEPS: { phases: string[]; label: string }[] = [
@@ -109,15 +121,13 @@ export function refusal(reason: string): string {
   return VIETNAMESE.test(reason) ? reason : "Máy chủ chưa nhận lệnh này. Đợi vài giây rồi bấm lại.";
 }
 
-/** An ERROR carries no id, so it is pinned to the button pressed within this time. */
-const BLAME_MS = 4000;
-
 const ENDED: Record<string, string> = { completed: "Đã dạy hết các câu.", stopped: "Buổi phát được dừng giữa chừng.", error: "Buổi phát dừng vì máy chủ gặp lỗi." };
 
-export function pressed(s: StudioState, command: Command, control: string, now: number, target = "", enabled?: boolean): StudioState {
+export function pressed(s: StudioState, command: Command, control: string, requestId: string, target = "", enabled?: boolean): StudioState {
   // A new press makes old refusals stale; a notice from the server itself stays until dismissed.
   const errors: Record<string, string> = s.errors[""] ? { "": s.errors[""] } : {};
-  const next: StudioState = { ...s, errors, last: { control, command, target, at: now } };
+  const before: Pending = { control, command, target, paused: s.paused, approval: s.approval, decision: s.decisions[target] };
+  const next: StudioState = { ...s, errors, pending: { ...s.pending, [requestId]: before } };
   if (command === "PAUSE") next.paused = true;
   if (command === "RESUME" || command === "RECOVER_FROM_FALLBACK") next.paused = false;
   if (command === "APPROVE_CLUSTER") next.decisions = { ...s.decisions, [target]: "APPROVED" };
@@ -127,27 +137,51 @@ export function pressed(s: StudioState, command: Command, control: string, now: 
   return next;
 }
 
-function refused(s: StudioState, reason: string, now: number): StudioState {
-  const last = s.last && now - s.last.at < BLAME_MS ? s.last : null;
-  const next: StudioState = { ...s, last: null, errors: { ...s.errors, [last?.control ?? ""]: refusal(reason) } };
-  if (!last) return next;
+function answered(s: StudioState, p: Json): StudioState {
+  const id = str(p.request_id);
+  const sent = s.pending[id];
+  if (!sent) return s;
+  const { [id]: _done, ...pending } = s.pending;
+  if (p.ok === true) return { ...s, pending };
+  const reason = str(p.reason);
+  const next: StudioState = { ...s, pending, errors: { ...s.errors, [sent.control]: refusal(reason) } };
   // Take back what the button had optimistically shown.
-  if (last.command === "PAUSE") next.paused = /already paused/.test(reason);
-  if (last.target) {
-    const { [last.target]: _old, ...decisions } = s.decisions;
-    next.decisions = decisions;
+  if (sent.command === "PAUSE") next.paused = sent.paused || /already paused/.test(reason);
+  if (sent.command === "RESUME" || sent.command === "RECOVER_FROM_FALLBACK") next.paused = sent.paused;
+  if (sent.command === "SET_MENTOR_APPROVAL") next.approval = sent.approval;
+  if (sent.target) {
+    const { [sent.target]: _old, ...decisions } = s.decisions;
+    next.decisions = sent.decision === undefined ? decisions : { ...decisions, [sent.target]: sent.decision };
   }
-  if (last.command === "SET_MENTOR_APPROVAL") next.approval = null;
   return next;
 }
 
 const MAX_ROWS = 200;
 
+const readQuestions = (v: unknown): Question[] =>
+  objects(v)
+    .map((c) => ({ id: str(c.cluster_id), text: str(c.canonical_question), count: num(c.ask_count, 1), status: str(c.status, "PENDING") }))
+    .filter((q) => q.id && q.text);
+
+function readMentor(p: Json): MentorItem {
+  const reason = str(p.reason);
+  return { id: str(p.queue_id), text: str(p.raw_question), author: str(p.author_ref), reason, urgent: reason.startsWith("urgent_wellbeing") };
+}
+
+const readBlocked = (p: Json): BlockedItem => ({ id: str(p.log_id), text: str(p.raw_text), author: str(p.raw_author_name), reason: blockedReason(str(p.matched_rule)) });
+
+const readEnded = (p: Json): NonNullable<StudioState["ended"]> => ({
+  status: ENDED[str(p.status)] ?? "Buổi phát đã kết thúc.",
+  report: str(p.report),
+  problem: str(p.report_error) ? "Máy chủ không ghi được báo cáo." : "",
+});
+
 export function applyStudio(s: StudioState, m: WsMessage, now: number): StudioState {
   let base = { ...s, clockOffsetMs: now - m.timestampMs };
   if (m.sessionId !== "none" && m.sessionId !== s.sessionId) {
     // `approval` is a choice made for the previous session's harness, so it is forgotten too.
-    base = { ...initialStudio, sessionId: m.sessionId, clockOffsetMs: base.clockOffsetMs };
+    // The START that opened this session is still waiting for its result.
+    base = { ...initialStudio, sessionId: m.sessionId, clockOffsetMs: base.clockOffsetMs, pending: s.pending };
   }
   const p = m.payload;
   switch (m.event) {
@@ -173,43 +207,67 @@ export function applyStudio(s: StudioState, m: WsMessage, now: number): StudioSt
         questions: question ? base.questions.map((q) => (q.text === question ? { ...q, status: "ANSWERED" } : q)) : base.questions,
       };
     }
-    case "TRIAGE_QUEUE_UPDATED":
+    case "STUDIO_SNAPSHOT":
+      // The server's truth: it replaces whatever this page guessed or missed.
       return {
         ...base,
-        questions: objects(p.clusters)
-          .map((c) => ({ id: str(c.cluster_id), text: str(c.canonical_question), count: num(c.ask_count, 1), status: str(c.status, "PENDING") }))
-          .filter((q) => q.id && q.text),
+        paused: p.paused === true,
+        approval: typeof p.approval === "boolean" ? p.approval : null,
+        startedAtMs: typeof p.started_at_ms === "number" ? p.started_at_ms : null,
+        questions: readQuestions(p.questions),
+        decisions: {},
+        pending: {},
+        mentor: objects(p.mentor).map(readMentor).filter((x) => x.id && !base.hidden.includes(x.id)),
+        blocked: objects(p.blocked).map(readBlocked).reverse(), // newest first on screen
+        blockedTotal: num(p.blocked_total),
+        ended: isObject(p.ended) ? readEnded(p.ended) : null,
       };
+    case "TRIAGE_QUEUE_UPDATED":
+      return { ...base, questions: readQuestions(p.clusters) };
     case "MENTOR_QUEUE_UPDATED": {
-      const reason = str(p.reason);
-      const item: MentorItem = { id: str(p.queue_id), text: str(p.raw_question), author: str(p.author_ref), reason, urgent: reason.startsWith("urgent_wellbeing") };
-      if (!item.id) return base;
+      const item = readMentor(p);
+      if (!item.id || base.hidden.includes(item.id)) return base;
       // Urgent ones are never pushed out by the size limit.
       const rest = base.mentor.filter((x) => x.id !== item.id);
       return { ...base, mentor: [item, ...rest.filter((x, i) => x.urgent || i < MAX_ROWS)] };
     }
     case "MODERATION_LOG_ADDED": {
-      const item: BlockedItem = { id: str(p.log_id), text: str(p.raw_text), author: str(p.raw_author_name), reason: blockedReason(str(p.matched_rule)) };
+      const item = readBlocked(p);
+      if (item.id && base.blocked.some((x) => x.id === item.id)) return base; // already in the snapshot
       return { ...base, blocked: [item, ...base.blocked].slice(0, MAX_ROWS), blockedTotal: base.blockedTotal + 1 };
     }
     case "TELEMETRY_UPDATED":
       return { ...base, telemetry: p };
+    case "COMMAND_RESULT":
+      return answered(base, p);
     case "ERROR":
-      return refused(base, str(p.reason), now);
+      return { ...base, errors: { ...base.errors, "": refusal(str(p.reason)) } };
     case "SESSION_ENDED":
       return {
         ...base,
-        phase: "IDLE", problemNumber: null, startedAtMs: null, speech: "", questions: [], decisions: {}, paused: false, last: null,
-        ended: {
-          status: ENDED[str(p.status)] ?? "Buổi phát đã kết thúc.",
-          report: str(p.report),
-          problem: str(p.report_error) ? "Máy chủ không ghi được báo cáo." : "",
-        },
+        phase: "IDLE", problemNumber: null, startedAtMs: null, speech: "", questions: [], decisions: {}, paused: false,
+        ended: readEnded(p),
       };
     default:
       return base;
   }
 }
+
+/** Which problems START airs, and in what order. */
+export interface Choice {
+  id: string;
+  on: boolean;
+}
+
+export function move<T>(list: T[], from: number, by: number): T[] {
+  const to = from + by;
+  if (to < 0 || to >= list.length) return list;
+  const next = [...list];
+  [next[from], next[to]] = [next[to]!, next[from]!];
+  return next;
+}
+
+export const chosenIds = (list: Choice[]): string[] => list.filter((c) => c.on).map((c) => c.id);
 
 export const running = (s: StudioState): boolean => s.phase !== "IDLE" && !s.ended;
 

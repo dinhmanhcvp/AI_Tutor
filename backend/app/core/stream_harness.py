@@ -221,6 +221,8 @@ class StreamHarness:
         self._cancel_prepared()
         self.fsm.request_skip()
         self._poll_wake_event.set()
+        if (block := self.choreographer.active_block) is not None:  # the stage must go quiet now
+            await self.stage_sink.push_event("PLAYBACK_STOPPED", {"block_id": block.block_id})
         await self.choreographer.abort_current_and_clear(mute_stage=False)
 
     def inject_announcement(self, text: str) -> None:
@@ -281,16 +283,12 @@ class StreamHarness:
             await self.recover_from_fallback()
         elif cmd == "INJECT_ANNOUNCEMENT":
             self.inject_announcement(payload.text or "")
-        elif cmd == "APPROVE_CLUSTER" and payload.target_id:
-            self.triage_engine.update_cluster_status(payload.target_id, "APPROVED")
-        elif cmd == "SKIP_CLUSTER" and payload.target_id:
-            self.triage_engine.update_cluster_status(payload.target_id, "SKIPPED")
-        elif cmd == "PRIORITIZE_CLUSTER" and payload.target_id:
-            self.triage_engine.update_cluster_status(
-                payload.target_id,
-                "APPROVED",
-                boost_priority=True,
-            )
+        elif cmd in ("APPROVE_CLUSTER", "SKIP_CLUSTER", "PRIORITIZE_CLUSTER") and payload.target_id:
+            status = "SKIPPED" if cmd == "SKIP_CLUSTER" else "APPROVED"
+            if self.triage_engine.update_cluster_status(
+                payload.target_id, status, boost_priority=cmd == "PRIORITIZE_CLUSTER"
+            ) is None:
+                raise ValueError("Câu hỏi này không còn trong danh sách.")
         elif cmd == "SET_MENTOR_APPROVAL" and payload.enabled is not None:
             self.mentor_approval_required = payload.enabled
         elif cmd == "END_SESSION":

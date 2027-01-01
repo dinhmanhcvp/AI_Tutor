@@ -182,11 +182,17 @@ export function Stage({ tall, demo }: { tall: boolean; demo: boolean }) {
               {!fallback && <p className="sub">{phase === "IDLE" ? "Lấy sẵn giấy nháp và bút nhé" : "Cảm ơn các em đã học cùng thầy"}</p>}
             </div>
           ) : invite ? (
-            <div className="invite">
+            <div className={`invite ${invite.shortUrl ? "with-link" : ""}`}>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={`/api/qr/${encodeURIComponent(invite.problemId)}.png`} alt="" onError={() => setBrokenQr(invite.problemId)} />
               <p>{invite.headline}</p>
               <p className="sub">Mở máy ảnh điện thoại rồi đưa vào mã</p>
+              {invite.shortUrl && (
+                <p className="short-link">
+                  Đang xem bằng điện thoại? Gõ vào trình duyệt
+                  <strong>{invite.shortUrl}</strong>
+                </p>
+              )}
             </div>
           ) : (
             <Board view={view} />

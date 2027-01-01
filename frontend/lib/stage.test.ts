@@ -150,17 +150,34 @@ test("goodbye screen survives the server forgetting the session; a new session s
   assert.equal(player.view.phase, "INTRO_HOOK");
 });
 
-test("a reloaded page restores the board only for the same session", () => {
-  const first = rig();
-  first.say("TIMELINE_BLOCK", block("b"), 0);
-  const saved = first.player.snapshot();
-  const hello = (session_id: string) => JSON.stringify({ event: "FSM_STATE_CHANGED", session_id, payload: { to_state: "STEP_BY_STEP_SOLUTION" } });
-  const again = rig();
-  again.player.receive(hello("s1"), 0, saved);
-  assert.deepEqual(ids(again.player), ["first"]);
-  const other = rig();
-  other.player.receive(hello("s9"), 0, saved);
-  assert.deepEqual(ids(other.player), []);
+test("a page that joins late writes the board from the server, and a reconnect keeps the pin", () => {
+  const { player, say } = rig();
+  const actions = [
+    { tool: "board_set_problem", args: { problem_id: "q", statement_latex: "x", options: {} } },
+    { tool: "board_render_step", args: { step_id: "first", latex: "a" } },
+    { tool: "board_update_poll", args: { counts: { B: 2 }, reveal_correct: "B", trap_option: "A" } },
+  ];
+  say("FSM_STATE_CHANGED", { to_state: "STEP_BY_STEP_SOLUTION" }, 0);
+  say("STAGE_SNAPSHOT", { actions }, 0);
+  assert.deepEqual(ids(player), ["first"]);
+  assert.equal(player.view.problem?.id, "q");
+  assert.equal(player.view.reveal?.correct, "B");
+  assert.equal(player.view.phase, "STEP_BY_STEP_SOLUTION");
+  say("TIMELINE_BLOCK", block("p", { audio_url: "mock://p", board_actions: [{ tool: "board_pin_comment_cluster", args: { sanitized_question: "?" } }] }), 10);
+  say("STAGE_SNAPSHOT", { actions }, 20);
+  assert.equal(player.view.pin?.question, "?");
+});
+
+test("a skip silences the named block at once, without reporting it", () => {
+  const { audio, acks, player, say } = rig();
+  say("TIMELINE_BLOCK", block("b"), 0);
+  say("PLAYBACK_STOPPED", { block_id: "other" }, 10);
+  assert.equal(player.speaking, true);
+  say("PLAYBACK_STOPPED", { block_id: "b" }, 20);
+  assert.equal(player.speaking, false);
+  assert.equal(audio.url, "");
+  player.tick(99_000);
+  assert.deepEqual(acks, []);
 });
 
 test("broken frames are ignored", () => {

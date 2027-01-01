@@ -13,6 +13,8 @@ export interface Extra {
   target?: string;
   text?: string;
   enabled?: boolean;
+  problemIds?: string[];
+  streamMode?: string;
 }
 export type Send = (command: Command, control: string, extra?: Extra) => void;
 
@@ -22,6 +24,7 @@ export function useStudio() {
   const [wrongCode, setWrongCode] = useState(false);
   const [state, setState] = useState<StudioState>(initialStudio);
   const line = useRef<Connection | null>(null);
+  const sent = useRef(0);
 
   useEffect(() => setToken(sessionStorage.getItem(TOKEN)), []);
 
@@ -55,14 +58,18 @@ export function useStudio() {
     setToken(code);
   };
 
-  const send: Send = useCallback((command, control, { target, text, enabled } = {}) => {
-    const payload = { command, target_id: target ?? null, text: text ?? null, enabled: enabled ?? null };
+  const send: Send = useCallback((command, control, { target, text, enabled, problemIds, streamMode } = {}) => {
+    const requestId = `${Date.now().toString(36)}-${(sent.current += 1)}`;
+    const payload = {
+      command, request_id: requestId, target_id: target ?? null, text: text ?? null, enabled: enabled ?? null,
+      problem_ids: problemIds ?? null, stream_mode: streamMode ?? null,
+    };
     if (!line.current?.send(JSON.stringify({ event: "OPERATOR_COMMAND", payload }))) return setLink("offline");
-    setState((s) => pressed(s, command, control, Date.now(), target, enabled));
+    setState((s) => pressed(s, command, control, requestId, target, enabled));
   }, []);
 
-  const hideMentor = (id: string) => setState((s) => ({ ...s, mentor: s.mentor.filter((m) => m.id !== id) }));
+  const hideMentor = (id: string) => setState((s) => ({ ...s, hidden: [...s.hidden, id], mentor: s.mentor.filter((m) => m.id !== id) }));
   const dismissNotice = () => setState(({ errors: { "": _gone, ...errors }, ...s }) => ({ ...s, errors }));
 
-  return { link, wrongCode, state, signIn, send, hideMentor, dismissNotice };
+  return { link, wrongCode, token, state, signIn, send, hideMentor, dismissNotice };
 }

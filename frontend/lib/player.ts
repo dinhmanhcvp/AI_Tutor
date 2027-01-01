@@ -55,18 +55,13 @@ export class StagePlayer {
     return this.current !== null;
   }
 
-  /** After a page reload the server repeats the block but not the board, so the page remembers it. */
-  snapshot(): StageState {
-    return this.state;
-  }
-
-  receive(raw: unknown, now: number, saved: StageState | null = null): void {
+  receive(raw: unknown, now: number): void {
     const m = parseMessage(raw);
     if (!m) return;
     if (m.sessionId !== "none" && m.sessionId !== this.state.sessionId) {
       this.halt();
       this.finishedId = null;
-      this.state = saved?.sessionId === m.sessionId ? saved : { ...initialStage, sessionId: m.sessionId };
+      this.state = { ...initialStage, sessionId: m.sessionId };
     }
     if (m.event === "TIMELINE_BLOCK") {
       const block = parseBlock(m.payload);
@@ -74,9 +69,10 @@ export class StagePlayer {
     } else {
       const from = m.payload.from_state;
       const muted = m.event === "EMERGENCY_FALLBACK" && m.payload.mute === true;
-      // A skip sends no "stop": leaving the state this block belongs to is the only sign of it.
+      const stopped = m.event === "PLAYBACK_STOPPED" && this.current?.block.blockId === m.payload.block_id;
+      // Leaving the state this block belongs to also ends it.
       const left = m.event === "FSM_STATE_CHANGED" && this.current?.block.state === from && m.payload.to_state !== from;
-      if (muted || left || m.event === "SESSION_ENDED") this.halt();
+      if (muted || stopped || left || m.event === "SESSION_ENDED") this.halt();
       this.state = applyEvent(this.state, m);
     }
     this.tick(now);

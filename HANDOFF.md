@@ -1,6 +1,6 @@
 # HANDOFF: trạng thái chung (người điều phối cập nhật)
 
-Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p13. Quy trình ở `AGENTS.md`; chi tiết từng task ở `handoff/<task-id>.md`.
+Cập nhật: 2027-01-01, sau khi nghiệm thu core-p3f. Quy trình ở `AGENTS.md`; chi tiết từng task ở `handoff/<task-id>.md`.
 
 | Task | Trạng thái | Model | Ghi chú |
 |---|---|---|---|
@@ -30,6 +30,7 @@ Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p13. Quy trình ở `AGEN
 | distill-p13-batch-exclude | ACCEPTED 01/01 | subagent Claude Sonnet low | `batch` nhận cột `roi`, `exclude` cho từng video. Người điều phối thêm: cột lạ thì từ chối cả lô, tránh gõ sai tên cột mà chạy không che. Giới hạn: ô trống giữ vùng cũ, nên CSV không xóa được vùng đã lưu |
 | OCR cho slide in | ACCEPTED 01/01 | người điều phối tự sửa | Lời nhắc cũ chỉ lấy chữ viết tay nên 36/37 ảnh slide Toán trống phần bảng. Lời nhắc mới lấy cả lời giải in trên slide; thử thật 5 ảnh Toán, 3 ảnh Lý đều đúng. Đổi lời nhắc làm cache OCR cũ hết hiệu lực. Đôi khi chữ Việt bị mất dấu ("co doan") |
 | OCR mã escape | ACCEPTED 01/01 | người điều phối tự sửa | Gemini có khi trả `\u0111` thay cho "đ" cả ba lần nên video Toán dừng ở Stage 2. Nay giải mã tại chỗ; mã không in được vẫn bị loại. Test cũ đòi từ chối các mã này đã đổi thành đòi giải mã |
+| OCR thử lại có lời nhắc | ACCEPTED 01/01 | người điều phối tự sửa | Lần thử lại trước đây gửi y hệt nên Gemini lặp lại lỗi, một ảnh làm dừng cả video Toán. Nay lần thử lại nói rõ lỗi; ảnh đó đọc đúng. Lời nhắc gốc không đổi nên cache còn hiệu lực. Giới hạn: kết quả quét keyframe chưa lưu, nên Stage 2 hỏng là phải quét lại cả video (hơn một tiếng với video 27 phút) |
 | Còn lại từ chạy thử | CHỜ CHỦ DỰ ÁN | | Chủ dự án đã duyệt cả 11 mục lý thuyết của đoạn 4 phút (01/01); xuất thử vào thư mục tạm đạt: 14 thẻ, 11 mục lý thuyết, không thấy tên giáo viên. Kho thật CHƯA xuất. Chờ quyết: (1) cho phép gửi đoạn dài hơn tới Gemini, đề xuất 20 phút trước cả video 94 phút; (2) kho thật đòi 3 nguồn giáo viên, 8 video chỉ có 1 nguồn. Khi chạy dài phải nâng `MAX_EXTERNAL_CALLS_PER_RUN` (đang 60). |
 | core-p4a-live-adapters | ACCEPTED 01/01 | subagent Sonnet medium | Gemini LLM, Edge-TTS, YouTube chat, `adapters/factory.py`. Chỉ thử bằng HTTP giả, CHƯA gọi thật. Facebook, ElevenLabs, OpenAI chưa làm. Giá token là giả định; cache mp3 không tự dọn |
 | core-p4b-report | ACCEPTED 01/01 | subagent Sonnet low, người điều phối sửa | `RecordingStageSink`, `export_session`. Bản đầu làm đứng luồng phát 0,6 giây mỗi bình luận khi có 3.000 người xem; đã sửa còn khoảng 2 ms. Chưa nối vào buổi phát (core-p3b làm) |
@@ -39,7 +40,7 @@ Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p13. Quy trình ở `AGEN
 | core-p4c-evals | ACCEPTED 01/01 | subagent Sonnet low | `cd backend && python -m evals.run_evals`: 15 kịch bản, 4 chỉ số. Lần đầu bắt được 3 lỗi thật (không đính chính "phải là A mới đúng", hùa bằng câu "không sai đâu", đọc mã đề lên sóng), đã sửa ở core-p3e, nay 15/15. LLM giả: đo cổng lọc, không đo Gemini |
 | core-p3e-human-chat | ACCEPTED 01/01 | subagent Sonnet medium | AI liếc chat giữa các câu giảng, đã đọc thì phải đáp, hẹn, hoặc hủy có lý do (`core/chat_host.py`). Tối đa 3 lần mỗi bài, cách nhau 30 giây. Không phù hợp thì im lặng; dấu hiệu tự hại chỉ báo studio. Mẫu câu dựng sẵn, chưa nghe bằng giọng thật. `probe_p3e.py` |
 | core-p3d-ui | ACCEPTED 01/01 | subagent Opus medium, người điều phối sửa | `/stage`, `/studio`, `/check`, ý tưởng vở ô ly và bút chấm, nhân vật Thầy Cò. Người điều phối đã chạy một buổi bằng trình duyệt với máy chủ thật, AI giả; sửa lỗi bấm đúp nút tắt tiếng làm bật tiếng lại. Chạy thử: `.claude/launch.json` (frontend, cổng 3000) và `uvicorn app.main:app` trong `backend/` với `STUDIO_TOKEN`. Xem nhanh không cần máy chủ: `/stage?demo=1`. Chưa thử trong OBS và với giọng đọc thật. Đặt `PUBLIC_WEB_URL` trước khi live |
-| core-p3f-studio-state | DOING | subagent Sonnet medium | Studio, sân khấu vào muộn nhận đủ trạng thái; chọn câu trước buổi; bỏ qua đoạn ngắt tiếng ngay; đường dẫn gõ tay cạnh mã QR. Pomodoro chờ chủ dự án mô tả |
+| core-p3f-studio-state | ACCEPTED 01/01 | subagent Sonnet medium, người điều phối sửa | Chọn câu, thứ tự và kiểu buổi trước khi phát; studio và sân khấu vào muộn nhận đủ trạng thái; bỏ qua đoạn ngắt tiếng ngay; đường dẫn gõ tay `/c/N` cạnh mã QR. Người điều phối đã bấm thử bằng trình duyệt với AI giả. Giới hạn: hai studio cùng mở không đồng bộ lựa chọn cho tới khi nối lại. Pomodoro chờ chủ dự án mô tả |
 
 ## Điều cần biết
 - Máy này: RTX 3050 Ti, 4 GB VRAM, không phải 12 GB như spec.

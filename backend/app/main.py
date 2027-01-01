@@ -15,7 +15,8 @@ from urllib.parse import quote, urlsplit
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
@@ -128,11 +129,22 @@ def create_app(
         if client.role == "stage" and message.event == "BLOCK_PLAYBACK_FINISHED":
             hub.acknowledge(client, message.payload.get("block_id"), message.session_id)
         elif client.role == "studio" and message.event == "OPERATOR_COMMAND":
+            request_id = message.payload.get("request_id")
+            reason = None
             try:
-                command = OperatorCommandPayload.model_validate(message.payload)
+                await sessions.command(OperatorCommandPayload.model_validate(message.payload))
             except ValidationError:
-                raise ValueError("Lệnh không hợp lệ.") from None
-            await sessions.command(command)
+                reason = "Lệnh không hợp lệ."
+            except SessionError as exc:
+                reason = str(exc)
+            except Exception:
+                logger.exception("operator command failed")
+                reason = "Lỗi nội bộ."
+            if isinstance(request_id, str) and 0 < len(request_id) <= 64:
+                result = {"request_id": request_id, "ok": reason is None}
+                hub.send(client, "COMMAND_RESULT", result if reason is None else {**result, "reason": reason})
+            elif reason is not None:
+                hub.send_error(client, reason)
         else:
             raise ValueError("Sự kiện không được hỗ trợ ở đây.")
 
@@ -142,7 +154,7 @@ def create_app(
                 await handle(client, await _receive(ws))
             except WebSocketDisconnect:
                 return
-            except (ValueError, SessionError) as exc:
+            except ValueError as exc:
                 hub.send_error(client, str(exc))
             except Exception:
                 logger.exception("ws %s message failed", client.role)
@@ -150,6 +162,11 @@ def create_app(
 
     async def serve(ws: WebSocket, role: Role) -> None:
         client = hub.connect(ws, role)
+        if role == "studio":  # queued behind the state replay, before anything new can happen
+            try:
+                hub.send(client, "STUDIO_SNAPSHOT", sessions.snapshot())
+            except Exception:
+                logger.exception("studio snapshot failed")
         receiver = asyncio.create_task(receive_loop(ws, client))
         try:
             await asyncio.wait({receiver, client.sender}, return_when=asyncio.FIRST_COMPLETED)
@@ -194,6 +211,34 @@ def create_app(
             return get_questions(load_problems(settings), problem_id)
         except DiagnosticUnavailable as exc:
             raise HTTPException(404, str(exc)) from None
+
+    @app.get("/api/problems")
+    def get_problems(
+        authorization: Optional[str] = Header(None), origin: Optional[str] = Header(None)
+    ) -> dict[str, Any]:
+        if origin is not None and not origin_allowed(origin, allowed):
+            raise HTTPException(403, "Nguồn không được phép.")
+        scheme, _, given = (authorization or "").partition(" ")
+        # Header bytes arrive decoded as latin-1.
+        if not studio_token or scheme != "Bearer" or not hmac.compare_digest(
+            given.encode("latin-1", "replace"), studio_token.encode("utf-8")
+        ):
+            raise HTTPException(401, "Sai mã studio.")
+        try:
+            problems = load_problems(settings)
+        except (OSError, ValueError):
+            logger.exception("problem bank unreadable")
+            raise HTTPException(503, "Không đọc được ngân hàng đề.") from None
+        keys = {"problem_id", "statement_latex", "subject", "verified"}
+        return {"problems": [p.model_dump(include=keys) for p in problems], "stream_mode": settings.stream_mode}
+
+    @app.get("/api/c/{number}")
+    def short_check_link(number: int) -> RedirectResponse:
+        """The link viewers can type: `number` is the position in the bank, from 1."""
+        problems = load_problems(settings)
+        if not 0 < number <= len(problems):
+            raise HTTPException(404, "Không có đề này.")
+        return RedirectResponse(f"/check?problem_id={quote(problems[number - 1].problem_id, safe='')}")
 
     @app.get("/api/check/{problem_id}")
     def get_check(problem_id: str) -> dict[str, Any]:

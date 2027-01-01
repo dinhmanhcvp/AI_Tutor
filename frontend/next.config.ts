@@ -7,6 +7,7 @@ const config: NextConfig = {
   turbopack: { root: import.meta.dirname },
   rewrites: async () => [
     { source: "/api/:path*", destination: `${backend}/api/:path*` },
+    { source: "/c/:number", destination: `${backend}/api/c/:number` }, // the link viewers type by hand
     { source: "/media/:path*", destination: `${backend}/media/:path*` },
   ],
 };

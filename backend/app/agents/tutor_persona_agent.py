@@ -203,6 +203,14 @@ class SanitizedQuestion(BaseModel):
         )
 
 
+def _label(text: str, limit: int = 48) -> str:
+    """Cut on a word boundary."""
+    if len(text) <= limit:
+        return text
+    head = text[: limit + 1]
+    return (head.rsplit(" ", 1)[0] if " " in head else head[:limit]).rstrip(" ,;:.") + "…"
+
+
 class TutorAnswerResult(BaseModel):
     """Pedagogical response generated strictly from a SymPy VerifierVerdict."""
 
@@ -237,6 +245,8 @@ class TutorPersonaAgent:
         # Set by the harness; None means unlimited.
         self.llm_budget: Optional[LLMBudget] = None
         self._reply_cache: dict[tuple[str, str, str, str], str] = {}
+        # problem_id -> short typed link to /check; set by the server, empty in simulations.
+        self.check_links: dict[str, str] = {}
 
     # ------------------------------------------------------------------ Q&A generation
     async def answer_question(
@@ -613,7 +623,7 @@ class TutorPersonaAgent:
                 board_highlight_region(
                     target_id=step.highlight_target,
                     style="pulse_orange",
-                    label=step.key_point[:48],
+                    label=_label(step.key_point),
                     offset_ms=900,
                 )
             )
@@ -629,10 +639,20 @@ class TutorPersonaAgent:
 
     def build_conversion_cta_blocks(self, problem: PreVerifiedProblem) -> list[BlockSpec]:
         check_url = f"/check?problem_id={problem.problem_id}"
-        text = (
-            f"Để không bao giờ mất điểm ở bẫy câu vừa rồi, "
-            f"các em quét ngay mã QR trên góc màn hình để làm nhanh 3 câu chẩn đoán vá lỗ hổng nhé!"
+        short_url = self.check_links.get(problem.problem_id, "")
+        how = "các em quét ngay mã QR trên màn hình"
+        if short_url:
+            how += ", bạn nào đang xem bằng điện thoại thì gõ đường dẫn ngắn hiện dưới mã vào trình duyệt,"
+        text = f"Để không bao giờ mất điểm ở bẫy câu vừa rồi, {how} để làm nhanh 3 câu chẩn đoán vá lỗ hổng nhé!"
+        invite = board_show_conversion_cta(
+            problem_id=problem.problem_id,
+            check_url=check_url,
+            headline="Quét để làm 3 câu vá lỗi này",
+            countdown_sec=20,
+            offset_ms=0,
         )
+        if short_url:
+            invite.args["short_url"] = short_url
         return [
             BlockSpec(
                 block_id=f"blk_{problem.problem_id}_cta",
@@ -643,13 +663,7 @@ class TutorPersonaAgent:
                 avatar_mood="celebrating",
                 board_actions=[
                     board_clear_pin(offset_ms=0),
-                    board_show_conversion_cta(
-                        problem_id=problem.problem_id,
-                        check_url=check_url,
-                        headline="Quét để làm 3 câu vá lỗi này",
-                        countdown_sec=20,
-                        offset_ms=0,
-                    ),
+                    invite,
                     avatar_set_state("celebrating", offset_ms=0),
                 ],
             )

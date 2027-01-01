@@ -20,6 +20,10 @@ WSEventType = Literal[
     "OPERATOR_COMMAND",
     "ERROR",
     "AUTH",
+    "COMMAND_RESULT",
+    "STUDIO_SNAPSHOT",
+    "STAGE_SNAPSHOT",
+    "PLAYBACK_STOPPED",
 ]
 
 OperatorCommandType = Literal[
@@ -63,6 +67,9 @@ class OperatorCommandPayload(BaseModel):
     target_id: Optional[str] = None
     text: Optional[str] = None
     enabled: Optional[bool] = None
+    request_id: Optional[str] = Field(default=None, max_length=64)  # echoed in COMMAND_RESULT
+    problem_ids: Optional[list[str]] = Field(default=None, max_length=200)  # START only, in broadcast order
+    stream_mode: Optional[Literal["TRAP_HUNT", "EXAM_WALKTHROUGH"]] = None  # START only
 
 
 class WSMessage(BaseModel):

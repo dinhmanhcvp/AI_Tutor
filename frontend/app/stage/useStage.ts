@@ -3,18 +3,7 @@ import { connectDemo } from "../../lib/demo.ts";
 import { initialView, StagePlayer } from "../../lib/player.ts";
 import { connect } from "../../lib/socket.ts";
 import type { Connection } from "../../lib/socket.ts";
-import type { StageState } from "../../lib/stage.ts";
 import { BrowserAudio } from "./audio.ts";
-
-const SAVED = "stage-board-v1";
-
-function loadBoard(): StageState | null {
-  try {
-    return JSON.parse(sessionStorage.getItem(SAVED) ?? "null") as StageState | null;
-  } catch {
-    return null;
-  }
-}
 
 export function useStage(demo: boolean) {
   const [view, setView] = useState(initialView);
@@ -22,17 +11,13 @@ export function useStage(demo: boolean) {
 
   useEffect(() => {
     const audio = new BrowserAudio();
-    const saved = demo ? null : loadBoard();
     let line: Connection | null = null;
     const player = new StagePlayer(
       audio,
       (m) => line?.send(m),
-      (v) => {
-        setView(v);
-        if (!demo) sessionStorage.setItem(SAVED, JSON.stringify(player.snapshot()));
-      },
+      setView,
     );
-    const onMessage = (raw: unknown) => player.receive(raw, performance.now(), saved);
+    const onMessage = (raw: unknown) => player.receive(raw, performance.now());
     line = demo ? connectDemo(onMessage) : connect("/ws/stage", { onMessage });
 
     const timer = setInterval(() => player.tick(performance.now()), 33);

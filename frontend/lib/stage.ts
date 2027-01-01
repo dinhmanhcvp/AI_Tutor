@@ -1,5 +1,5 @@
 /** What is on air, as a pure function of the messages received. */
-import { asMood, asOption, num, optionMap, str } from "./protocol.ts";
+import { asMood, asOption, isObject, num, objects, optionMap, str } from "./protocol.ts";
 import type { BoardAction, Json, Mood, OptionKey, WsMessage } from "./protocol.ts";
 
 export const DEFAULT_FALLBACK = "Đang cập nhật dữ liệu đề bài, các bạn chờ 10 giây nhé!";
@@ -26,7 +26,7 @@ export interface StageState {
   poll: Poll | null;
   reveal: { correct: OptionKey | null; trap: OptionKey | null } | null;
   pin: { question: string; count: number; names: string[] } | null;
-  cta: { problemId: string; headline: string } | null;
+  cta: { problemId: string; headline: string; shortUrl: string } | null;
   fallback: string | null;
   mood: Mood;
 }
@@ -78,7 +78,7 @@ export function applyAction(s: StageState, { tool, args }: BoardAction): StageSt
     case "board_highlight_region": {
       const label = str(args.label);
       // The backend cuts a step's note at 48 characters for the label: the note itself is already on the board.
-      const repeated = s.steps.some((x) => x.note.startsWith(label));
+      const repeated = s.steps.some((x) => x.note.startsWith(label.replace(/…$/, "")));
       return { ...s, highlight: { target: str(args.target_id), style: str(args.style), label: repeated ? "" : label } };
     }
     case "board_update_poll": {
@@ -95,7 +95,7 @@ export function applyAction(s: StageState, { tool, args }: BoardAction): StageSt
     case "board_clear_pin":
       return { ...s, pin: null };
     case "board_show_conversion_cta":
-      return { ...s, cta: { problemId: str(args.problem_id), headline: str(args.headline) } };
+      return { ...s, cta: { problemId: str(args.problem_id), headline: str(args.headline), shortUrl: str(args.short_url) } };
     case "board_show_fallback":
       return { ...s, fallback: str(args.message) || DEFAULT_FALLBACK };
     case "avatar_set_state":
@@ -122,6 +122,15 @@ export function applyEvent(s: StageState, m: WsMessage): StageState {
       return { ...s, poll: readPoll(m.payload) };
     case "EMERGENCY_FALLBACK":
       return { ...s, fallback: s.fallback ?? DEFAULT_FALLBACK };
+    case "STAGE_SNAPSHOT": {
+      // Joined late: write what is already on the board. It arrives before the poll and the block on air.
+      const next = objects(m.payload.actions).reduce(
+        (acc, a) => applyAction(acc, { offsetMs: 0, tool: str(a.tool), args: isObject(a.args) ? a.args : {} }),
+        s,
+      );
+      const same = s.problem !== null && s.problem.id === next.problem?.id; // a reconnect keeps what is pinned
+      return { ...next, fallback: s.fallback, ...(same ? { pin: s.pin, cta: s.cta, highlight: s.highlight } : {}) };
+    }
     case "SESSION_ENDED":
       return { ...initialStage, sessionId: s.sessionId, phase: "ENDED", mood: "celebrating" };
     default:

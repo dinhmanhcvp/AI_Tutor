@@ -19,7 +19,8 @@ Role = Literal["stage", "studio"]
 
 # Allow-list: anything else may carry raw viewer comments and goes to the studio only.
 STAGE_EVENTS = frozenset(
-    {"TIMELINE_BLOCK", "POLL_UPDATED", "FSM_STATE_CHANGED", "EMERGENCY_FALLBACK", "SESSION_ENDED"}
+    {"TIMELINE_BLOCK", "POLL_UPDATED", "FSM_STATE_CHANGED", "EMERGENCY_FALLBACK", "SESSION_ENDED",
+     "PLAYBACK_STOPPED"}
 )
 DROPPABLE_EVENTS = ("TELEMETRY_UPDATED", "POLL_UPDATED")  # in dropping order
 NO_SESSION = "none"
@@ -55,6 +56,8 @@ class WebSocketStage(BaseStageSink):
         self._poll: Optional[dict[str, Any]] = None
         self._block: Optional[TimelineBlock] = None
         self._block_pushed_ms = 0
+        # What the current question has put on the board, for a stage that joins late.
+        self._board: dict[str, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------ clients
     def connect(self, ws: TextSocket, role: Role) -> WSClient:
@@ -62,6 +65,8 @@ class WebSocketStage(BaseStageSink):
         client = WSClient(ws, role)
         self.clients.append(client)
         self._offer(client, "FSM_STATE_CHANGED", self._encode("FSM_STATE_CHANGED", self._fsm))
+        if role == "stage" and self._board:  # before the poll: a new problem on the board resets it
+            self.send(client, "STAGE_SNAPSHOT", {"actions": list(self._board.values())})
         if self._poll is not None:
             self._offer(client, "POLL_UPDATED", self._encode("POLL_UPDATED", self._poll))
         if self._block is not None:
@@ -87,6 +92,10 @@ class WebSocketStage(BaseStageSink):
         self._block = None
         self._emit_finished(block_id)
         return True
+
+    def send(self, client: WSClient, event: WSEventType, payload: dict[str, Any]) -> None:
+        """One client only."""
+        self._offer(client, event, self._encode(event, payload))
 
     def send_error(self, client: WSClient, reason: str) -> None:
         # "ERROR" is not in WSEventType, so this envelope is built by hand.
@@ -152,6 +161,13 @@ class WebSocketStage(BaseStageSink):
     async def push_block(self, block: TimelineBlock) -> None:
         self._block = block
         self._block_pushed_ms = self.clock.now_ms()
+        for action in block.board_actions:
+            if action.tool == "board_set_problem":
+                self._board = {"problem": action.model_dump(mode="json")}
+            elif action.tool == "board_render_step":
+                self._board[f"step:{action.args.get('step_id')}"] = action.model_dump(mode="json")
+            elif action.tool == "board_update_poll" and action.args.get("reveal_correct"):
+                self._board["reveal"] = action.model_dump(mode="json")
         self._broadcast("TIMELINE_BLOCK", self._encode_block(block, 0))
 
     async def push_event(self, event: WSEventType, payload: dict[str, Any]) -> None:
@@ -159,10 +175,14 @@ class WebSocketStage(BaseStageSink):
             return  # end_session() announces it once, after the report is written
         if event == "FSM_STATE_CHANGED":
             self._fsm = payload
+            if payload.get("to_state") in ("PRESENT_PROBLEM", "OUTRO_SUMMARY"):
+                self._board = {}
             if payload.get("to_state") == "PRESENT_PROBLEM":
                 self._poll = None
         elif event == "POLL_UPDATED":
             self._poll = payload
+        elif event == "PLAYBACK_STOPPED" and self._block and payload.get("block_id") == self._block.block_id:
+            self._block = None  # a skipped block is not replayed to a late joiner
         self._broadcast(event, self._encode(event, payload))
 
     async def mute(self) -> None:

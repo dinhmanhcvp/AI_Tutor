@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyStudio, formatElapsed, initialStudio, openQuestions, pressed, questionStatus, refusal, running } from "./studio.ts";
+import { applyStudio, chosenIds, move, formatElapsed, initialStudio, openQuestions, pressed, questionStatus, refusal, running } from "./studio.ts";
 import type { StudioState } from "./studio.ts";
 
 const msg = (event: string, payload: Record<string, unknown>, sessionId = "s1") => ({ event, payload, sessionId, timestampMs: 1000 });
@@ -10,17 +10,17 @@ const cluster = (cluster_id: string) => ({ cluster_id, canonical_question: `Câu
 
 test("a refusal lands next to the button pressed and undoes what it showed", () => {
   let s = feed(live, "TRIAGE_QUEUE_UPDATED", { clusters: [cluster("c1")] });
-  s = pressed(s, "SKIP_CLUSTER", "skip-c1", 100, "c1");
+  s = pressed(s, "SKIP_CLUSTER", "skip-c1", "r1", "c1");
   assert.equal(openQuestions(s).length, 0);
-  s = feed(s, "ERROR", { reason: "Thiếu target_id." }, 200);
+  s = feed(s, "COMMAND_RESULT", { request_id: "r1", ok: false, reason: "Thiếu target_id." }, 200);
   assert.equal(openQuestions(s).length, 1);
   assert.equal(s.errors["skip-c1"], "Thiếu target_id.");
-  s = pressed(s, "SKIP_CLUSTER", "skip-c1", 300, "c1");
+  s = pressed(s, "SKIP_CLUSTER", "skip-c1", "r2", "c1");
   assert.deepEqual(s.errors, {});
 });
 
 test("an error nobody caused is shown on its own", () => {
-  const s = feed(pressed(live, "PAUSE", "pause", 0), "ERROR", { reason: "Vòng đọc bình luận đã dừng." }, 60_000);
+  const s = feed(pressed(live, "PAUSE", "pause", "r1"), "ERROR", { reason: "Vòng đọc bình luận đã dừng." }, 60_000);
   assert.equal(s.errors[""], "Vòng đọc bình luận đã dừng.");
   assert.equal(s.paused, true);
 });
@@ -39,7 +39,7 @@ test("urgent wellbeing items survive a flood and duplicates", () => {
 });
 
 test("decisions outlive a refreshed list; answered questions leave it", () => {
-  let s = pressed(feed(live, "TRIAGE_QUEUE_UPDATED", { clusters: [cluster("c1")] }), "APPROVE_CLUSTER", "a", 0, "c1");
+  let s = pressed(feed(live, "TRIAGE_QUEUE_UPDATED", { clusters: [cluster("c1")] }), "APPROVE_CLUSTER", "a", "r1", "c1");
   s = feed(s, "TRIAGE_QUEUE_UPDATED", { clusters: [cluster("c1"), cluster("c2")] });
   assert.equal(questionStatus(s, s.questions[0]!), "APPROVED");
   s = feed(s, "TIMELINE_BLOCK", { display_text: "x", board_actions: [{ tool: "board_pin_comment_cluster", args: { sanitized_question: "Câu c1" } }] });
@@ -61,4 +61,38 @@ test("session end keeps the report and items for people, and a new session start
 test("elapsed time", () => {
   assert.equal(formatElapsed(65_000), "01:05");
   assert.equal(formatElapsed(3_661_000), "1:01:01");
+});
+
+test("a result answers only its own command, however late", () => {
+  let s = pressed(pressed(live, "PAUSE", "pause", "a"), "SET_MENTOR_APPROVAL", "approval", "b", "", true);
+  s = feed(s, "COMMAND_RESULT", { request_id: "b", ok: true }, 60_000);
+  s = feed(s, "COMMAND_RESULT", { request_id: "a", ok: false, reason: "PAUSE not allowed in IDLE" }, 90_000);
+  assert.equal(s.approval, true);
+  assert.equal(s.paused, false);
+  assert.deepEqual(Object.keys(s.errors), ["pause"]);
+  assert.deepEqual(s.pending, {});
+});
+
+test("a late studio gets the whole picture from the snapshot, once", () => {
+  const blocked = { log_id: "l1", raw_text: "x", raw_author_name: "n", matched_rule: "url_link" };
+  let s = feed(live, "STUDIO_SNAPSHOT", {
+    paused: true, approval: false, started_at_ms: 500, questions: [cluster("c1")], blocked_total: 70,
+    blocked: [{ ...blocked, log_id: "l0" }, blocked],
+    mentor: [{ queue_id: "u", reason: "urgent_wellbeing", raw_question: "..." }],
+    ended: null,
+  });
+  s = feed(s, "MODERATION_LOG_ADDED", blocked);
+  assert.deepEqual([s.paused, s.approval, s.startedAtMs, s.blockedTotal], [true, false, 500, 70]);
+  assert.deepEqual(s.blocked.map((b) => b.id), ["l1", "l0"]);
+  assert.equal(s.mentor[0]!.urgent, true);
+  assert.equal(openQuestions(s).length, 1);
+  const after = applyStudio(initialStudio, { ...msg("STUDIO_SNAPSHOT", { ended: { status: "completed", report: "r" } }), sessionId: "none" }, 0);
+  assert.equal(after.ended?.report, "r");
+});
+
+test("choosing and reordering problems", () => {
+  const list = [{ id: "a", on: true }, { id: "b", on: false }, { id: "c", on: true }];
+  assert.deepEqual(chosenIds(move(list, 2, -1)), ["a", "c"]);
+  assert.deepEqual(move(list, 2, -2 + 1).map((c) => c.id), ["a", "c", "b"]);
+  assert.equal(move(list, 0, -1), list);
 });
