@@ -1,6 +1,6 @@
 # HANDOFF: trạng thái chung (người điều phối cập nhật)
 
-Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p12. Quy trình ở `AGENTS.md`; chi tiết từng task ở `handoff/<task-id>.md`.
+Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p13. Quy trình ở `AGENTS.md`; chi tiết từng task ở `handoff/<task-id>.md`.
 
 | Task | Trạng thái | Model | Ghi chú |
 |---|---|---|---|
@@ -27,7 +27,8 @@ Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p12. Quy trình ở `AGEN
 | distill-p10-theory-review | ACCEPTED 01/01 | gemini-4-carbon-medium, sửa: claude-sonnet-5-5-low | Nội dung SymPy không kiểm được vào `workspace/review/<job>_pending.json`; chủ dự án duyệt bằng `review-pending --job-id`; mục đã duyệt xuất ra `reviewed_theory.json` riêng (`human_approved`). Mục SymPy tính ra sai vẫn bị loại hẳn. Backend CHƯA đọc tệp này: nối ở core-p3 |
 | distill-p11-stage4-theory | ACCEPTED 01/01 | claude-sonnet-5-5-low | Bài lý thuyết qua được Stage 4 với phép kiểm `theory` (không bao giờ qua cổng SymPy); phép kiểm null hoặc sai kiểu không làm sập stage; lời nhắc đòi phương án là số và cách đọc chép đúng lời thầy. Mục `probe_p2.py s4` "ZeroDivisionError" HỎNG đã có từ trước p9, không phải lỗi mới |
 | distill-p12-pron-consistency | ACCEPTED 01/01 | claude-sonnet-5-5-low | Cách đọc phải có đúng dãy biến và số của công thức; lệnh LaTeX lạ thì loại. Người điều phối tự sửa một dòng để nhận lại `=` đọc là "bằng". Chưa có cách duyệt cách đọc: backend chỉ dùng mục `approved`, kho chỉ nhận mục gặp từ 2 lần |
-| Còn lại từ chạy thử | CHỜ CHỦ DỰ ÁN | | Chủ dự án đã duyệt cả 11 mục lý thuyết của đoạn 4 phút (01/01); xuất thử vào thư mục tạm đạt: 14 thẻ, 11 mục lý thuyết, không thấy tên giáo viên. Kho thật CHƯA xuất. Chờ quyết: (1) cho phép gửi đoạn dài hơn tới Gemini, đề xuất 20 phút trước cả video 94 phút; (2) kho thật đòi 3 nguồn giáo viên, 8 video chỉ có 1 nguồn. Khi chạy dài phải nâng `MAX_EXTERNAL_CALLS_PER_RUN` (đang 60). `batch` chưa nhận vùng che |
+| distill-p13-batch-exclude | ACCEPTED 01/01 | subagent Claude Sonnet low | `batch` nhận cột `roi`, `exclude` cho từng video. Người điều phối thêm: cột lạ thì từ chối cả lô, tránh gõ sai tên cột mà chạy không che. Giới hạn: ô trống giữ vùng cũ, nên CSV không xóa được vùng đã lưu |
+| Còn lại từ chạy thử | CHỜ CHỦ DỰ ÁN | | Chủ dự án đã duyệt cả 11 mục lý thuyết của đoạn 4 phút (01/01); xuất thử vào thư mục tạm đạt: 14 thẻ, 11 mục lý thuyết, không thấy tên giáo viên. Kho thật CHƯA xuất. Chờ quyết: (1) cho phép gửi đoạn dài hơn tới Gemini, đề xuất 20 phút trước cả video 94 phút; (2) kho thật đòi 3 nguồn giáo viên, 8 video chỉ có 1 nguồn. Khi chạy dài phải nâng `MAX_EXTERNAL_CALLS_PER_RUN` (đang 60). |
 | core-p3, core-p4 | TODO | | Làm sau khi chạy thử thật đạt. core-p3 phải nối `StyleRetriever`, `MisconceptionLookup`, `load_distilled_lexicon` vào `StreamHarness` |
 
 ## Điều cần biết
@@ -46,4 +47,4 @@ Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p12. Quy trình ở `AGEN
 - Chủ dự án đổi tài khoản Claude giữa các phiên. Prompt để phiên mới tiếp quản: `RESUME.md`.
 - Nhận giọng nói: chủ dự án đề xuất https://github.com/dkaraush/tinyasr (Apache-2.0, model tiếng Việt khoảng 35 MB, có mốc thời gian từng từ và dấu câu; WER tiếng Việt họ công bố: 6,8% FLEURS, 6,2% Common Voice 17). Là ứng viên thay faster-whisper trên máy 4 GB VRAM. Cần so với Whisper trên cùng 5 phút video thử, chấm riêng số, đơn vị và thuật ngữ Lý/Toán, trước khi chọn. Thêm bằng một ASR adapter mới, không thay adapter cũ. Thư viện Rust, cần build; chưa được phép tải model.
 - Từ 01/01/2027 chủ dự án yêu cầu DỪNG dùng Antigravity, giao việc cho subagent Claude với model và effort vừa đủ để tiết kiệm token. Máy tự ngủ làm treo agent: giữ máy thức khi chạy nền. Test `test_ssim_float32_under_80ms` trượt khi máy bận (81 đến 93 ms), chạy lại lúc rảnh.
-- Bộ thử giữ kín của người điều phối ở `distillation/workspace/probe/` (ngoài git, chỉ có trên máy này), chạy với `PYTHONUTF8=1`: `probe_p2.py s3|s4|s5|deid|e2e`, `probe_p2a.py`, `probe_p2b.py`, `probe_p2c.py`, `probe_p3a.py`, `probe_p3b.py`, `probe_distill.py`, `probe_real.py`, `probe_core_p2.py`. In `ĐẠT 0` là qua. Ba mục `deid` còn FAIL (facebook đọc bằng chữ, giá 499.000đ, 500 k ôm) và một mục `s3` (điểm danh giới hạn) là đã chấp nhận.
+- Bộ thử giữ kín của người điều phối ở `distillation/workspace/probe/` (ngoài git, chỉ có trên máy này), chạy với `PYTHONUTF8=1`: `probe_p2.py s3|s4|s5|deid|e2e`, `probe_p2a.py`, `probe_p2b.py`, `probe_p2c.py`, `probe_p3a.py`, `probe_p3b.py`, `probe_distill.py`, `probe_real.py`, `probe_core_p2.py`, `real/probe_p12.py`, `real/probe_p13.py`. In `ĐẠT 0` là qua. Ba mục `deid` còn FAIL (facebook đọc bằng chữ, giá 499.000đ, 500 k ôm) và một mục `s3` (điểm danh giới hạn) là đã chấp nhận.

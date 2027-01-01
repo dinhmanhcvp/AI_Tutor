@@ -156,7 +156,7 @@ def run(
 
 @app.command()
 def batch(
-    manifest: Annotated[Path, typer.Option(help="CSV có cột video,teacher_id,subject.")],
+    manifest: Annotated[Path, typer.Option(help="CSV có cột video,teacher_id,subject[,roi,exclude].")],
     mock: Annotated[bool, typer.Option("--mock", help="Chạy offline bằng mock.")] = False,
 ) -> None:
     """Chưng cất nhiều video; video hỏng không dừng cả lô."""
@@ -167,21 +167,35 @@ def batch(
             reader = csv.DictReader(handle)
             if not {"video", "teacher_id", "subject"} <= set(reader.fieldnames or []):
                 raise CliError("Manifest phải có dòng tiêu đề video,teacher_id,subject.")
+            # A misspelt "exclude" column would silently send unmasked video out.
+            if unknown := set(reader.fieldnames) - {"video", "teacher_id", "subject", "roi", "exclude"}:
+                raise CliError(f"Manifest có cột lạ: {sorted(unknown)}. Chỉ nhận video,teacher_id,subject,roi,exclude.")
             rows = list(reader)
         pipeline = pipelines.build_pipeline(settings)
         done = skipped = failed = 0
         for number, row in enumerate(rows, start=1):
             try:
+                if None in row:
+                    raise CliError('Dòng thừa ô: vùng có dấu phẩy phải đặt trong ngoặc kép, ví dụ "0,0,100,100".')
                 video = manifest.parent / (row["video"] or "").strip()
                 teacher_id = (row["teacher_id"] or "").strip()
-                _check_inputs(video, teacher_id, ROIConfig(), None)
+                # Parsed before anything runs: a bad region must never mean an unmasked video.
+                regions = {}
+                if board := (row.get("roi") or "").strip():
+                    regions["board_bbox"] = _box(board)
+                if masks := [m for m in (row.get("exclude") or "").split(";") if m.strip()]:
+                    regions["exclude_bboxes"] = [_box(m) for m in masks]
+                _check_inputs(video, teacher_id, ROIConfig(**regions), None)
                 # A rerun must not wipe the ROI/chat given to an earlier `run`.
                 known = pipeline.state_db.get_job_by_sha256(compute_file_sha256(video))
+                config = known.roi_config if known else None
+                if regions:
+                    config = (config or ROIConfig()).model_copy(update=regions)
                 result = pipeline.run(
                     video,
                     source_teacher_id=teacher_id,
                     subject=(row["subject"] or "").strip(),
-                    roi_config=known.roi_config if known else None,
+                    roi_config=config,
                     chat_replay_path=known.chat_replay_path if known else None,
                 )
             except Exception as exc:  # one bad video never stops the batch

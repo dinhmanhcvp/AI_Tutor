@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import pytest
@@ -16,7 +17,7 @@ from distillation import cli, pipeline
 from distillation.adapters.ocr import MockOCRAdapter
 from distillation.backend_bridge import PreVerifiedProblem  # noqa: F401  (puts backend on sys.path)
 from distillation.config import resolve_ffmpeg_binary
-from distillation.schemas.raw import OCRResult, TranscriptSegment
+from distillation.schemas.raw import OCRResult, ROIConfig, TranscriptSegment
 from distillation.stages.s1_asr_prosody import MockASR
 
 from app.schemas.problem import ProblemBank
@@ -135,3 +136,48 @@ def test_cp1252_console(env):
     )
     assert proc.returncode == 0, proc.stderr
     assert "Chưa có job nào." in proc.stdout.decode("utf-8")
+
+
+def test_batch_regions(env, monkeypatch):
+    for name in ("a.mp4", "b.mp4"):
+        (env / name).write_bytes(name.encode())
+    calls = []
+
+    class Fake:
+        usage = cli.ExternalUsage()
+        known = None
+
+        class state_db:
+            @staticmethod
+            def get_job_by_sha256(sha):
+                return Fake.known
+
+        def run(self, video, **kwargs):
+            calls.append(kwargs["roi_config"])
+            return SimpleNamespace(job_id="job", executed_stages=[1])
+
+    monkeypatch.setattr(pipeline, "build_pipeline", lambda settings: Fake())
+
+    def batch(header, *rows):
+        manifest = env / "m.csv"
+        manifest.write_text("\n".join((header, *rows)), encoding="utf-8")
+        calls.clear()
+        return invoke("batch", "--manifest", manifest, "--mock")
+
+    full = "video,teacher_id,subject,roi,exclude"
+    assert batch(full, 'a.mp4,src_01,math,,"1,2,3,4; 5,6,7,8;"').exit_code == 0
+    assert calls == [ROIConfig(exclude_bboxes=[cli._box("1,2,3,4"), cli._box("5,6,7,8")])]
+
+    old = ROIConfig(board_bbox=cli._box("0,0,9,9"), exclude_bboxes=[cli._box("1,1,2,2")])
+    Fake.known = SimpleNamespace(roi_config=old, chat_replay_path=None)
+    batch(full, 'a.mp4,src_01,math,"0,0,5,5",', 'b.mp4,src_01,math,,"3,3,4,4"')
+    assert calls == [old.model_copy(update={"board_bbox": cli._box("0,0,5,5")}),
+                     old.model_copy(update={"exclude_bboxes": [cli._box("3,3,4,4")]})]
+    assert batch("video,teacher_id,subject", "a.mp4,src_01,math").exit_code == 0 and calls == [old]
+
+    Fake.known = None
+    bad = batch(full, 'a.mp4,src_01,math,,"1,2,3,4;5,6"', "a.mp4,src_01,math,,1,2,3,4", "b.mp4,src_01,math,,")
+    assert bad.exit_code == 1 and "1 xong, 0 bỏ qua, 2 hỏng" in bad.output and "ngoặc kép" in bad.output
+    assert calls == [None]
+    typo = batch("video,teacher_id,subject,excludes", 'a.mp4,src_01,math,"1,2,3,4"')
+    assert typo.exit_code != 0 and "excludes" in typo.output and calls == []

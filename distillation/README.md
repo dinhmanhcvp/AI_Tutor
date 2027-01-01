@@ -44,7 +44,14 @@ python -m distillation.cli export-to-tutor [--out THƯ_MỤC] [--min-sources N] 
 ```
 - `teacher-id` là mã ẩn danh `src_NN`, không ghi tên thật.
 - `batch`: CSV có tiêu đề `video,teacher_id,subject`; đường dẫn video tính từ thư mục chứa CSV. Một video hỏng
-  không dừng cả lô. `batch` không nhận ROI: muốn dùng ROI thì chạy `run` cho video đó trước.
+  không dừng cả lô.
+  Hai cột tùy chọn: `roi` (một vùng) và `exclude` (nhiều vùng, ngăn bằng `;`). Vùng có dấu phẩy nên **phải đặt
+  trong ngoặc kép**. Ô trống thì giữ vùng đã dùng lần trước cho video đó.
+  Có cột tên khác thì cả lô bị từ chối. Ví dụ:
+  ```
+  video,teacher_id,subject,roi,exclude
+  bai.mp4,src_01,physics,"0,85,960,720","960,430,1152,720;0,0,1152,85"
+  ```
 - `export-to-tutor`: mặc định xuất vào `backend/data/distilled`, cần ít nhất 3 nguồn (`--min-sources` để đổi).
 
 ## ROI
