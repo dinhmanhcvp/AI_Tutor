@@ -107,10 +107,16 @@ class ResumePoint:
 class StreamDirectorFSM:
     """Explicit-table FSM with emergency fallback / exact resume and operator controls."""
 
-    def __init__(self, total_problems: int, now_ms: Callable[[], int] = lambda: 0) -> None:
+    def __init__(
+        self,
+        total_problems: int,
+        now_ms: Callable[[], int] = lambda: 0,
+        skip_poll: bool = False,  # EXAM_WALKTHROUGH: statement goes straight to the solution
+    ) -> None:
         if total_problems < 1:
             raise ValueError("total_problems must be >= 1")
         self.total_problems = total_problems
+        self.skip_poll = skip_poll
         self._now_ms = now_ms
         self.state: StreamState = S.IDLE
         self.problem_index: int = 0
@@ -153,6 +159,8 @@ class StreamDirectorFSM:
         return self.problem_index + 1 < self.total_problems
 
     def can_transition(self, to_state: StreamState) -> bool:
+        if self.skip_poll and self.state == S.PRESENT_PROBLEM:
+            return to_state == S.STEP_BY_STEP_SOLUTION
         return to_state in TRANSITIONS[self.state]
 
     def transition(self, to_state: StreamState, trigger: str = "advance") -> TransitionRecord:
@@ -181,6 +189,8 @@ class StreamDirectorFSM:
             raise InvalidTransitionError("SAFE_FALLBACK only leaves through recover()")
         if self.state == S.TRANSITION_OR_OUTRO:
             return S.PRESENT_PROBLEM if self.has_more_problems else S.OUTRO_SUMMARY
+        if self.skip_poll and self.state == S.PRESENT_PROBLEM:
+            return S.STEP_BY_STEP_SOLUTION
         options = TRANSITIONS[self.state]
         if len(options) != 1:
             raise InvalidTransitionError(f"ambiguous successor from {self.state.value}")

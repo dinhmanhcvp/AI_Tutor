@@ -21,7 +21,9 @@ from app.core.clock import Clock, RealClock
 from app.core.comment_triage import (
     CommentTriageEngine,
     build_question_signature,
+    AnswerClaim,
     detect_unsafe_content,
+    parse_answer_claim,
     strip_vietnamese_diacritics,
 )
 from app.schemas.comment import CommentCluster, MentorQueueEntry, TriagedComment
@@ -200,6 +202,7 @@ class VerifierVerdict(BaseModel):
     status: VerdictStatus
     can_answer_on_air: bool
     sympy_verified: bool
+    human_approved: bool = False  # teacher-approved theory: may air, but SymPy never checked it
     sympy_expression: str = ""
     sympy_output: str = ""
     verified_fact: str = ""
@@ -373,6 +376,7 @@ class VerifierAgent:
             raw_question=triaged.raw.raw_text,
             comment_id=triaged.raw.comment_id,
             allow_off_topic_solve=allow_off_topic_solve and cls.intent == "OFF_TOPIC_MATH",
+            off_topic=cls.intent == "OFF_TOPIC_MATH",
         )
 
     async def verify_viewer_question(
@@ -386,6 +390,7 @@ class VerifierAgent:
         raw_question: Optional[str] = None,
         comment_id: Optional[str] = None,
         allow_off_topic_solve: bool = False,
+        off_topic: bool = False,
     ) -> VerifierVerdict:
         """Grade a sanitized student question or wrong-answer challenge strictly via SymPy."""
         cleaned = sanitized_question.strip()
@@ -395,7 +400,31 @@ class VerifierAgent:
         problem_id = active_problem.problem_id if active_problem else None
         deacc = strip_vietnamese_diacritics(cleaned.lower())
 
-        if active_problem is not None:
+        # An off-topic question is never graded against the problem on air.
+        if active_problem is not None and not off_topic:
+            claim = parse_answer_claim(cleaned)
+            if claim is not None:
+                if claim.option is not None:
+                    return await self._grade_option_claim(
+                        problem=active_problem,
+                        claimed_opt=claim.option,  # type: ignore[arg-type]
+                        raw_question=raw_question or cleaned,
+                        sanitized_question=cleaned,
+                        author_ref=author_ref,
+                        comment_id=comment_id,
+                    )
+                verdict = None if claim.ungradable else await self._grade_set_claim(active_problem, claim)
+                if verdict is not None:
+                    return verdict
+                return await self._escalate(
+                    raw_question=raw_question or cleaned,
+                    sanitized_question=cleaned,
+                    reason="unverifiable_answer_set_claim",
+                    author_ref=author_ref,
+                    comment_id=comment_id,
+                    problem_id=problem_id,
+                )
+
             # 1. Check if the viewer is pushing/forcing a specific option A/B/C/D
             claimed_opt = self._extract_option_claim(deacc)
             if claimed_opt is not None:
@@ -453,8 +482,8 @@ class VerifierAgent:
                         if matched_faq is not None
                         else f"{matched_step.key_point} Lưu ý bẫy thường gặp: {active_problem.trap_explanation}"
                     )
-                    hint = self._misconception_text(cleaned)
-                    if hint:
+                    hint, approved_by_human = self._misconception_text(cleaned)
+                    if hint and not approved_by_human:  # never pass human text off as SymPy-checked
                         fact = f"{fact} {hint}"
                     return VerifierVerdict(
                         status="VERIFIED_STEP_EXPLANATION",
@@ -493,14 +522,15 @@ class VerifierAgent:
 
         # 5. Unverifiable or off-script -> a verified misconception explanation may replace the mentor
         # hand-off; otherwise escalate to SQLite mentor_queue, never guess
-        hint = self._misconception_text(cleaned)
+        hint, approved_by_human = ("", False) if off_topic else self._misconception_text(cleaned)
         if hint:
             return VerifierVerdict(
                 status="VERIFIED_STEP_EXPLANATION",
                 can_answer_on_air=True,
-                sympy_verified=True,
-                sympy_expression="misconception_graph",
-                sympy_output="node verified offline by SymPy",
+                sympy_verified=not approved_by_human,
+                human_approved=approved_by_human,
+                sympy_expression="reviewed_theory" if approved_by_human else "misconception_graph",
+                sympy_output="approved by a human reviewer" if approved_by_human else "node verified offline by SymPy",
                 verified_fact=hint,
             )
         return await self._escalate(
@@ -513,20 +543,21 @@ class VerifierAgent:
         )
 
     # ------------------------------------------------------------------ internal helpers
-    def _misconception_text(self, question: str) -> str:
-        """Verified-misconception explanation for a question, or "" (never affects right/wrong grading)."""
+    def _misconception_text(self, question: str) -> tuple[str, bool]:
+        """(explanation or "", approved by a human only). Never affects right/wrong grading."""
         if self.misconception_lookup is None:
-            return ""
+            return "", False
         try:
             hit = self.misconception_lookup.match(question)
         except Exception:  # noqa: BLE001 - optional knowledge must never break verification
-            return ""
+            return "", False
         if hit is None:
-            return ""
+            return "", False
         text = f"Lỗi hay gặp: {hit.trap_name}. {hit.root_cause} {hit.intuitive_remediation}".strip()
         if detect_unsafe_content(text) is not None:
-            return ""
-        return text
+            return "", False
+        return text, not hit.sympy_verified
+
     def _extract_option_claim(self, deacc_lower: str) -> Optional[OptionKey]:
         if _WHY_REJECTED_RE.search(deacc_lower):
             return None
@@ -629,6 +660,64 @@ class VerifierAgent:
             claimed_option=claimed_opt,
             referenced_step_id=final_step.step_id,
             sympy_latency_ms=res.elapsed_ms,
+        )
+
+    async def _grade_set_claim(self, problem: PreVerifiedProblem, claim: AnswerClaim) -> Optional[VerifierVerdict]:
+        """Compare a complete claimed set with the final step's solution set; None if not gradable."""
+        final_step = problem.verified_steps[-1]
+        lhs, sep, rhs = (part.strip() for part in final_step.sympy_check.partition("=="))
+        var = _infer_step_variable(final_step.sympy_check)
+        if not sep or not rhs.startswith(("FiniteSet(", "EmptySet", "S.EmptySet")):
+            return None
+        if claim.variable and claim.variable != var:
+            return None
+        parsed = [_parse_exact_rational(v.replace(" ", "")) for v in claim.values]
+        if any(p is None for p in parsed):
+            return None
+        claimed = "EmptySet" if claim.no_solution else "FiniteSet(" + ", ".join(p[0] for p in parsed if p) + ")"
+
+        async def _check(expr: str) -> Any:
+            res = await self.clock.run_blocking(self.sandbox.verify_sympy_check, expr, var)
+            self.last_sympy_latency_ms = res.elapsed_ms
+            return res
+
+        base = await _check(final_step.sympy_check)
+        if not base.verified or base.error:
+            return None
+        expr = f"{lhs} == {claimed}"
+        equal = await _check(expr)
+        if equal.error:
+            return None
+        correct = f"{problem.correct_option} ({problem.options[problem.correct_option]})"
+        said = "vô nghiệm" if claim.no_solution else ", ".join(f"{var} = {v}" for v in claim.values)
+        if claim.no_solution:
+            fact = (
+                f"Bài này đúng là vô nghiệm theo kiểm chứng SymPy. Đáp án của bài là {correct}."
+                if equal.verified
+                else f"Bài này không vô nghiệm, theo kiểm chứng SymPy. Đáp án đúng là {correct}. {problem.trap_explanation}"
+            )
+        elif equal.verified:
+            fact = f"Tập nghiệm {said} đúng và đủ theo kiểm chứng SymPy. Đáp án của bài là {correct}."
+        else:
+            subset = await _check(f"Intersection({claimed}, {lhs}) == {claimed}")
+            if subset.error:
+                return None
+            why = "còn thiếu nghiệm" if subset.verified else "có giá trị không phải nghiệm"
+            fact = (
+                f"Đáp số {said} chưa đúng: {why}, theo kiểm chứng SymPy. "
+                f"Đáp án đúng là {correct}. {problem.trap_explanation}"
+            )
+        return VerifierVerdict(
+            status="VERIFIED_CORRECT" if equal.verified else "VERIFIED_INCORRECT",
+            can_answer_on_air=True,
+            sympy_verified=True,
+            sympy_expression=expr,
+            sympy_output=equal.result_str,
+            verified_fact=fact,
+            viewer_claim_detected=True,
+            viewer_claim_is_correct=equal.verified,
+            referenced_step_id=final_step.step_id,
+            sympy_latency_ms=equal.elapsed_ms,
         )
 
     async def _grade_value_claim(

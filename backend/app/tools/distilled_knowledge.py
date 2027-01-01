@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 STYLE_COLLECTION_NAME = "style_cards"
 MISCONCEPTION_FILE = "misconception_graph.json"
+REVIEWED_THEORY_FILE = "reviewed_theory.json"
 LEXICON_FILE = "math_tts_lexicon.json"
 DEFAULT_MATCH_THRESHOLD = 0.5
 
@@ -38,7 +39,7 @@ class StyleExample(BaseModel):
 
 
 class MisconceptionHit(BaseModel):
-    """A SymPy-verified misconception node matched against a viewer question."""
+    """A misconception node matched against a viewer question (SymPy-verified or human-approved)."""
 
     node_id: str
     subject: str
@@ -47,6 +48,7 @@ class MisconceptionHit(BaseModel):
     intuitive_remediation: str
     verified_counterexample_latex: Optional[str] = None
     score: float
+    sympy_verified: bool = True  # False: approved by a human, SymPy could not check it
 
 
 class StyleRetriever:
@@ -125,25 +127,37 @@ class StyleRetriever:
 class MisconceptionLookup:
     """Lexical-similarity lookup over verified misconception nodes."""
 
-    def __init__(self, data_dir: str | Path, threshold: float = DEFAULT_MATCH_THRESHOLD) -> None:
+    def __init__(
+        self,
+        data_dir: str | Path,
+        threshold: float = DEFAULT_MATCH_THRESHOLD,
+        warn: bool = True,
+    ) -> None:
         self.data_dir = Path(data_dir)
         self.threshold = threshold
-        self._nodes: list[tuple[dict[str, Any], list[list[float]]]] = []
-        self._load()
+        self.load_errors: list[str] = []
+        self._nodes: list[tuple[dict[str, Any], list[list[float]], bool]] = []
+        # SymPy-verified nodes load first, so they win ties against human-approved ones.
+        self._load(MISCONCEPTION_FILE, ("items",), "sympy_verified", warn, required=True)
+        self._load(REVIEWED_THEORY_FILE, ("misconceptions",), "human_approved", warn, required=False)
 
-    def _load(self) -> None:
-        path = self.data_dir / MISCONCEPTION_FILE
+    def _load(self, filename: str, keys: tuple[str, ...], flag: str, warn: bool, required: bool) -> None:
+        path = self.data_dir / filename
+        if not required and not path.exists():
+            return
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-            items = raw["items"] if isinstance(raw, dict) else raw
+            items = raw[keys[0]] if isinstance(raw, dict) else raw
             if not isinstance(items, list):
-                raise ValueError("items is not a list")
+                raise ValueError(f"{keys[0]} is not a list")
         except Exception as exc:  # noqa: BLE001
-            logger.warning("MisconceptionLookup disabled: cannot read %s (%s)", path, exc)
+            self.load_errors.append(f"{filename} ({type(exc).__name__})")
+            if warn:
+                logger.warning("MisconceptionLookup: cannot read %s (%s)", path, exc)
             return
         for node in items:
             try:
-                if not isinstance(node, dict) or node.get("sympy_verified") is not True:
+                if not isinstance(node, dict) or node.get(flag) is not True:
                     continue
                 for key in ("node_id", "subject", "trap_name", "root_cause", "intuitive_remediation"):
                     if not isinstance(node.get(key), str) or not node[key].strip():
@@ -151,7 +165,7 @@ class MisconceptionLookup:
                 patterns = [p for p in node.get("student_symptom_patterns", []) if isinstance(p, str) and p.strip()]
                 if not patterns:
                     continue
-                self._nodes.append((node, [embed_text(p) for p in patterns]))
+                self._nodes.append((node, [embed_text(p) for p in patterns], flag == "sympy_verified"))
             except Exception:  # noqa: BLE001 - skip malformed node only
                 logger.warning("MisconceptionLookup: skipping malformed node")
 
@@ -162,16 +176,16 @@ class MisconceptionLookup:
         if not text or not text.strip() or not self._nodes:
             return None
         query = embed_text(text)
-        best: Optional[tuple[float, dict[str, Any]]] = None
-        for node, vectors in self._nodes:
+        best: Optional[tuple[float, dict[str, Any], bool]] = None
+        for node, vectors, checked in self._nodes:
             if subject and node["subject"] != subject:
                 continue
             score = max(sum(a * b for a, b in zip(query, vec)) for vec in vectors)
             if best is None or score > best[0]:
-                best = (score, node)
+                best = (score, node, checked)
         if best is None or best[0] < self.threshold:
             return None
-        score, node = best
+        score, node, checked = best
         return MisconceptionHit(
             node_id=node["node_id"],
             subject=node["subject"],
@@ -180,4 +194,5 @@ class MisconceptionLookup:
             intuitive_remediation=node["intuitive_remediation"],
             verified_counterexample_latex=node.get("verified_counterexample_latex"),
             score=score,
+            sympy_verified=checked,
         )

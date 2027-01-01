@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import re
 import logging
+import unicodedata
+from fractions import Fraction
 from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -23,6 +25,7 @@ from app.adapters.llm.base import BaseLLMAdapter, LLMGenerationMetrics
 from app.adapters.llm.mock_llm import MockLLMAdapter
 from app.agents.verifier_agent import VerifierVerdict
 from app.core.audio_choreographer import BlockSpec
+from app.core.clock import Clock, RealClock
 from app.core.comment_triage import detect_unsafe_content, sanitize_username, strip_vietnamese_diacritics
 from app.schemas.comment import CommentCluster, PollStateSnapshot, RawChatComment, TriagedComment
 from app.schemas.problem import PreVerifiedProblem, VerifiedStep
@@ -60,6 +63,89 @@ _SYCOPHANTIC_AGREEMENT_RE = re.compile(
 )
 
 _STEP_COLORS: tuple[StepColor, ...] = ("blue", "emerald", "amber", "rose", "slate")
+
+
+LLM_ANSWER_TIMEOUT_SEC = 8.0
+
+_UNITS = {"không": 0, "một": 1, "mốt": 1, "hai": 2, "ba": 3, "bốn": 4, "tư": 4, "năm": 5, "lăm": 5,
+          "sáu": 6, "bảy": 7, "bẩy": 7, "tám": 8, "chín": 9}
+_SCALES = {"mươi": 10, "trăm": 100, "nghìn": 1000, "ngàn": 1000, "triệu": 10**6, "tỷ": 10**9}
+# "một" / "không" are mostly ordinary words; they are numbers only next to these.
+_MATH_BEFORE = frozenset({"bằng", "là", "âm", "ra", "cộng", "trừ", "nhân", "chia", "mũ", "=", "khác", "hơn"})
+_ONE_BEFORE = frozenset({"phần", "phẩy", "chấm"}) | frozenset(_SCALES)
+_TOKEN_RE = re.compile(r"\d+(?:[.,]\d+)?|[^\W\d_]+|\S")
+
+
+def _numbers_in(text: str) -> set[Fraction]:
+    """Every number in `text`, written as digits or Vietnamese words, with its sign."""
+    text = unicodedata.normalize("NFKC", text).lower().replace("\u2212", "-")
+    found = list(_TOKEN_RE.finditer(text))
+    tokens = [m.group(0) for m in found]
+    numbers: set[Fraction] = set()
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        prev = tokens[i - 1] if i else ""
+        if tok[0].isdigit():
+            value = Fraction(tok.replace(",", "."))
+            start = found[i].start()
+            # A glued minus that does not follow a term is a sign, not a subtraction.
+            signed = prev == "-" and text[start - 1] == "-"
+            before = text[: start - 1].rstrip()[-1:] if signed else ""
+            negative = prev == "âm" or (signed and not (before.isalnum() or before in (")", "}", "]")))
+            numbers.add(-value if negative else value)
+            i += 1
+            continue
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+        is_number = (
+            tok == "mười"
+            or (tok in _UNITS and tok not in ("không", "một", "mốt", "tư", "lăm"))
+            or (tok == "một" and (prev in _MATH_BEFORE or nxt in _ONE_BEFORE))
+            or (tok == "không" and prev in ("bằng", "khác", "hơn"))
+        )
+        if not is_number:
+            i += 1
+            continue
+        total, group, unit, j = 0, 0, 0, i
+        while j < len(tokens):
+            word = tokens[j]
+            if word in _UNITS and (j == i or tokens[j - 1] in _SCALES or tokens[j - 1] in ("mười", "linh", "lẻ")):
+                unit = _UNITS[word]
+            elif word == "mười":
+                group += 10
+            elif word in ("mươi", "trăm"):
+                group += (unit or 1) * _SCALES[word]
+                unit = 0
+            elif word in _SCALES:
+                total += (group + unit or 1) * _SCALES[word]
+                group = unit = 0
+            elif word not in ("linh", "lẻ"):
+                break
+            j += 1
+        value = Fraction(total + group + unit)
+        if j + 1 < len(tokens) and tokens[j] in ("phẩy", "chấm") and tokens[j + 1] in _UNITS:
+            digits = ""
+            j += 1
+            while j < len(tokens) and tokens[j] in _UNITS:
+                digits += str(_UNITS[tokens[j]])
+                j += 1
+            value += Fraction(int(digits), 10 ** len(digits))
+        numbers.add(-value if prev == "âm" else value)
+        i = j
+    return numbers
+
+
+def _introduces_numbers(
+    reply: str, verdict: VerifierVerdict, problem: Optional[PreVerifiedProblem], names: list[str]
+) -> bool:
+    """Rule #1 in code: the LLM may only repeat numbers it was given."""
+    sources = [verdict.verified_fact]
+    if problem is not None:
+        sources += [problem.statement_latex, problem.trap_explanation, *problem.options.values()]
+        sources += [f"{s.latex} {s.key_point}" for s in problem.verified_steps]
+    for name in names:
+        reply = reply.replace(name, " ")
+    return not _numbers_in(reply) <= _numbers_in(" \n ".join(sources))
 
 
 class UnsanitizedChatError(ValueError):
@@ -131,8 +217,12 @@ class TutorPersonaAgent:
         llm_adapter: Optional[BaseLLMAdapter] = None,
         temperature: float = 0.3,
         style_retriever: Optional[Any] = None,
+        clock: Optional[Clock] = None,
+        llm_timeout_sec: float = LLM_ANSWER_TIMEOUT_SEC,
     ) -> None:
         self.style_retriever = style_retriever
+        self.clock: Clock = clock or RealClock()
+        self.llm_timeout_sec = llm_timeout_sec
         self.llm: BaseLLMAdapter = llm_adapter or MockLLMAdapter()
         self.temperature = temperature
         self.last_llm_latency_ms: float = 0.0
@@ -169,7 +259,7 @@ class TutorPersonaAgent:
         if (
             verdict.status == "ESCALATE_TO_MENTOR"
             or not verdict.can_answer_on_air
-            or not verdict.sympy_verified
+            or not (verdict.sympy_verified or verdict.human_approved)
         ):
             return TutorAnswerResult(
                 spoken_answer=MENTOR_ESCALATION_TEXT,
@@ -194,21 +284,38 @@ class TutorPersonaAgent:
         user_prompt = (
             f"PROBLEM_ID: {problem_ctx}\n"
             f"SANITIZED_STUDENT_QUESTION ({safe_q.ask_count} lượt hỏi): {safe_q.sanitized_text}\n"
-            f"SYMPY_STATUS: {verdict.status}\n"
+            + (
+                "SOURCE: nội dung giáo viên đã duyệt, SymPy KHÔNG kiểm chứng\n"
+                if verdict.human_approved
+                else f"SYMPY_STATUS: {verdict.status}\n"
+            )
+            +
             f"VERIFIED_FACT: {grounded_fact}"
         )
         style_block = self._style_examples_block(safe_q.sanitized_text)
         if style_block:
             user_prompt = f"{user_prompt}\n{style_block}"
 
-        reply, metrics = await self.llm.generate_tutor_explanation(
-            system_prompt=TUTOR_SYSTEM_PROMPT,
-            user_prompt=user_prompt,
-            temperature=self.temperature,
-        )
+        metrics = LLMGenerationMetrics(provider="none", model="fallback")
+        reply = ""
+        try:
+            reply, metrics = await self.clock.wait_for(
+                self.llm.generate_tutor_explanation(
+                    system_prompt=TUTOR_SYSTEM_PROMPT,
+                    user_prompt=user_prompt,
+                    temperature=self.temperature,
+                ),
+                timeout=self.llm_timeout_sec,
+            )
+        except Exception as exc:  # noqa: BLE001 - CancelledError is not caught; air the verified fact instead
+            _LOGGER.warning("tutor LLM failed (%s); using the verified fact", type(exc).__name__)
         self._record_metrics(metrics)
 
-        final_reply = self._enforce_anti_sycophancy(reply.strip(), verdict, grounded_fact)
+        reply = reply.strip()
+        if reply and _introduces_numbers(reply, verdict, active_problem, named_viewers):
+            _LOGGER.warning("tutor LLM introduced a new number; using the verified fact")
+            reply = ""
+        final_reply = self._enforce_anti_sycophancy(reply, verdict, grounded_fact)
         return TutorAnswerResult(
             spoken_answer=final_reply,
             verdict_status=verdict.status,
@@ -293,8 +400,12 @@ class TutorPersonaAgent:
         self.total_cost_usd = round(self.total_cost_usd + metrics.estimated_cost_usd, 6)
 
     # ------------------------------------------------------------------ FSM script builders
-    def build_intro_blocks(self, total_problems: int) -> list[BlockSpec]:
+    def build_intro_blocks(self, total_problems: int, walkthrough: bool = False) -> list[BlockSpec]:
         text = (
+            f"Chào mừng các em đến với phiên live Chữa Đề Toán hôm nay! "
+            f"Chúng ta sẽ cùng giải từng bước {total_problems} câu, có chỗ nào chưa rõ các em cứ comment hỏi nhé!"
+            if walkthrough
+            else 
             f"Chào mừng các em đến với phiên live Săn Bẫy Đề Thi Toán hôm nay! "
             f"Chúng ta sẽ cùng chinh phục {total_problems} câu hỏi bẫy kinh điển, các em sẵn sàng comment đáp án A B C D nhé!"
         )
@@ -521,9 +632,16 @@ class TutorPersonaAgent:
             ],
         )
 
-    def build_outro_summary_blocks(self, total_problems: int, total_votes: int) -> list[BlockSpec]:
+    def build_outro_summary_blocks(
+        self, total_problems: int, total_votes: int, walkthrough: bool = False
+    ) -> list[BlockSpec]:
+        done = (
+            f"Chúng ta đã chữa xong {total_problems} câu hôm nay! "
+            if walkthrough
+            else f"Chúng ta đã hoàn thành trọn vẹn {total_problems} câu săn bẫy đề thi với {total_votes} lượt bình chọn! "
+        )
         text = (
-            f"Chúng ta đã hoàn thành trọn vẹn {total_problems} câu săn bẫy đề thi với {total_votes} lượt bình chọn! "
+            done +
             f"Các câu hỏi nâng cao trong hàng đợi Mentor sẽ được gửi lời giải chi tiết ngay sau buổi live. Chúc các em ôn thi thật tốt!"
         )
         return [

@@ -19,15 +19,13 @@ from app.adapters.chat.mock_sim import MockChatSimulator  # noqa: E402
 from app.adapters.llm.mock_llm import MockLLMAdapter  # noqa: E402
 from app.adapters.stage.mock_stage import SimulatedStage  # noqa: E402
 from app.adapters.tts.mock_tts import MockTTSAdapter  # noqa: E402
-from app.agents.tutor_persona_agent import TutorPersonaAgent  # noqa: E402
-from app.agents.verifier_agent import VerifierAgent  # noqa: E402
 from app.core.clock import VirtualClock  # noqa: E402
-from app.core.comment_triage import CommentTriageEngine  # noqa: E402
+from app.config import get_settings  # noqa: E402
+from app.core.session_factory import build_harness  # noqa: E402
 from app.core.state_machine import TransitionRecord  # noqa: E402
-from app.core.stream_harness import SessionSummary, StreamHarness  # noqa: E402
+from app.core.stream_harness import SessionSummary  # noqa: E402
 from app.schemas.problem import ProblemBank  # noqa: E402
 from app.schemas.timeline import FORBIDDEN_TTS_CHARS  # noqa: E402
-from app.tools.sympy_sandbox import SymPySandboxTool  # noqa: E402
 
 DEFAULT_BANK_PATH = BACKEND_DIR / "data" / "problem_bank_sample.json"
 
@@ -54,12 +52,6 @@ def run_livestream_simulation(
         ratios=(0.60, 0.20, 0.10, 0.10),
         seed=seed,
     )
-    llm = MockLLMAdapter()
-    triage = CommentTriageEngine(sqlite_db_path=":memory:", llm_adapter=llm)
-    sandbox = SymPySandboxTool(timeout_sec=2.0)
-    verifier = VerifierAgent(sandbox=sandbox, clock=clock, triage_engine=triage)
-    tutor = TutorPersonaAgent(llm_adapter=llm)
-
     def _on_transition(rec: TransitionRecord) -> None:
         if not quiet:
             t_sec = rec.at_ms / 1000.0
@@ -69,15 +61,15 @@ def run_livestream_simulation(
                 f"{rec.from_state.value} -> {rec.to_state.value} ({rec.trigger})"
             )
 
-    harness = StreamHarness(
-        problems=problems,
-        clock=clock,
-        chat_adapter=chat,
-        tts_adapter=tts,
-        stage_sink=stage,
-        triage_engine=triage,
-        verifier_agent=verifier,
-        tutor_agent=tutor,
+    harness = build_harness(
+        get_settings(),
+        problems,
+        clock,
+        chat,
+        tts,
+        stage,
+        MockLLMAdapter(),
+        sqlite_db_path=":memory:",
         poll_duration_sec=poll_duration_sec,
         triage_interval_sec=2.5,
         on_state_change=_on_transition,
@@ -97,8 +89,8 @@ def run_livestream_simulation(
             if leaked:
                 raise RuntimeError(f"LaTeX leaked into stage block {blk.block_id}: {leaked}")
     finally:
-        triage.close()
-        sandbox.close()
+        harness.triage_engine.close()
+        harness.verifier_agent.sandbox.close()
 
     if not quiet:
         _print_summary(summary, problems)
