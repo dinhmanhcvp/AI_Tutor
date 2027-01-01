@@ -267,6 +267,7 @@ class FasterWhisperASRAdapter(BaseASRAdapter):
                 language=language,
                 beam_size=self.beam_size,
                 vad_filter=self.vad_filter,
+                condition_on_previous_text=False,
                 word_timestamps=True,
             )
 
@@ -451,6 +452,7 @@ class ASRProsodyStage(BasePipelineStage):
                 "asr_beam_size": getattr(adapter, "beam_size", context.settings.asr_beam_size),
                 "asr_vad_filter": getattr(adapter, "vad_filter", context.settings.asr_vad_filter),
                 "asr_language": context.settings.asr_language,
+                "asr_condition_on_previous_text": False,
                 "prosody_turn_gap_sec": context.settings.prosody_turn_gap_sec,
                 "adapter_type": type(adapter).__qualname__ if adapter is not None else None,
                 "scripted_segments": scripted_sig,

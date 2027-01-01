@@ -1,6 +1,6 @@
 # HANDOFF: trạng thái chung (người điều phối cập nhật)
 
-Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p5. Quy trình ở `AGENTS.md`; chi tiết từng task ở `handoff/<task-id>.md`.
+Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p7. Quy trình ở `AGENTS.md`; chi tiết từng task ở `handoff/<task-id>.md`.
 
 | Task | Trạng thái | Model | Ghi chú |
 |---|---|---|---|
@@ -19,7 +19,8 @@ Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p5. Quy trình ở `AGENT
 | distill-p4b | ACCEPTED 01/01 | Claude Sonnet (subagent) | Evals 4 chỉ số PASS (đo cổng lọc, không đo chất lượng model thật), README vận hành |
 | distill-p4c | ACCEPTED 01/01 | Claude Sonnet (subagent) | Lời nhắc Stage 4 nêu đúng cú pháp cổng Stage 5 đòi; hai ví dụ trong lời nhắc qua được cổng thật |
 | distill-p5-asr-wav | ACCEPTED 01/01 | claude-sonnet-5-5-medium | Adapter tự đọc WAV (PyAV 19 làm hỏng faster-whisper). Đã chạy Whisper medium THẬT qua adapter; WAV sai định dạng bị từ chối. WAV rỗng vẫn được nhận |
-| distill-p6-asr-context | DOING | claude-sonnet-5-5-medium | Tắt `condition_on_previous_text`: medium từng bịa lặp câu trước ở 1 đoạn 30 giây |
+| distill-p6-asr-context | ACCEPTED 01/01 | claude-sonnet-5-5-medium | Tắt `condition_on_previous_text`: medium từng bịa lặp câu trước. Chép lại cả 4 phút thật: bám sát bài giảng, không còn lặp |
+| distill-p7-rate-limit | ACCEPTED 01/01 | claude-sonnet-5-5-medium | Giữ nhịp theo từng model (`EXTERNAL_CALLS_PER_MINUTE`, mặc định 10), 429 chờ 60 giây. Agent treo vì máy ngủ nên handoff còn ghi DOING; người điều phối tự chạy gate và thử đối kháng, đều đạt |
 | Chạy thử thật | TODO, LÀM TIẾP THEO | | Một đoạn 3 đến 5 phút với ASR, OCR, LLM thật. Cần chủ dự án quyết trước: dịch vụ và khóa API, tải model ASR nào (Whisper hay tinyasr), đồng ý gửi ảnh bảng và lời giảng ra ngoài, và khai `FORBIDDEN_TERMS` trong `.env` |
 | core-p3, core-p4 | TODO | | Làm sau khi chạy thử thật đạt. core-p3 phải nối `StyleRetriever`, `MisconceptionLookup`, `load_distilled_lexicon` vào `StreamHarness` |
 

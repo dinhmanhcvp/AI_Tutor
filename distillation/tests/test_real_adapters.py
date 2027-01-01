@@ -30,8 +30,26 @@ def reply(payload, finish="STOP"):
     })
 
 
-def client(*responses, usage=None, sleeps=None, seen=None):
+class Clock:
+    """Fake monotonic clock that only ``sleep`` advances."""
+
+    def __init__(self):
+        self.now, self.sleeps = 1000.0, []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def client(*responses, usage=None, sleeps=None, seen=None, model="m-test", clock=None):
     queue = list(responses)
+    clock = clock or Clock()
+    if sleeps is not None:
+        clock.sleeps = sleeps
+    usage = usage or ExternalUsage(calls_per_minute=60000)  # 1 ms pace: out of the way of the other tests
 
     def handler(request):
         if seen is not None:
@@ -42,8 +60,8 @@ def client(*responses, usage=None, sleeps=None, seen=None):
         return item
 
     return GeminiClient(
-        api_key=KEY, model="m-test", base_url="https://example.test/v1beta", allow_external_upload=True,
-        usage=usage, sleep=(sleeps if sleeps is not None else []).append, transport=httpx.MockTransport(handler),
+        api_key=KEY, model=model, base_url="https://example.test/v1beta", allow_external_upload=True,
+        usage=usage, sleep=clock.sleep, clock=clock, transport=httpx.MockTransport(handler),
     )
 
 
@@ -72,6 +90,73 @@ def test_retries_with_capped_retry_after():
     assert sleeps == [60.0, 2.0, 4.0] and c.usage.calls == 4
 
 
+def test_rate_setting_validated(monkeypatch):
+    assert DistillationSettings().external_calls_per_minute == 10
+    monkeypatch.setenv("EXTERNAL_CALLS_PER_MINUTE", "0")
+    with pytest.raises(ValueError):
+        DistillationSettings()
+
+
+def test_same_model_is_paced_and_paid_time_counts():
+    clock, usage = Clock(), ExternalUsage(calls_per_minute=10)
+    c = client(reply({}), usage=usage, clock=clock)
+    c.generate_json(system="s", parts=[])
+    assert clock.sleeps == []  # the first send never waits
+    clock.now += 2.5
+    c.generate_json(system="s", parts=[])
+    assert clock.sleeps == [pytest.approx(3.5)]  # 6 s apart, 2.5 s already passed
+
+
+def test_enough_time_passed_means_no_wait():
+    clock = Clock()
+    c = client(reply({}), usage=ExternalUsage(calls_per_minute=10), clock=clock)
+    c.generate_json(system="s", parts=[])
+    clock.now += 6.0
+    c.generate_json(system="s", parts=[])
+    clock.now += 100
+    c.generate_json(system="s", parts=[])
+    assert clock.sleeps == []
+
+
+def test_two_clients_same_model_share_the_pace():
+    clock, usage = Clock(), ExternalUsage(calls_per_minute=10)
+    a = client(reply({}), usage=usage, clock=clock)
+    b = client(reply({}), usage=usage, clock=clock)
+    a.generate_json(system="s", parts=[])
+    b.generate_json(system="s", parts=[])
+    assert clock.sleeps == [pytest.approx(6.0)]
+
+
+def test_different_models_do_not_wait_for_each_other():
+    clock, usage = Clock(), ExternalUsage(calls_per_minute=10)
+    a = client(reply({}), usage=usage, clock=clock, model="m-one")
+    b = client(reply({}), usage=usage, clock=clock, model="m-two")
+    a.generate_json(system="s", parts=[])
+    b.generate_json(system="s", parts=[])
+    assert clock.sleeps == []
+    a.generate_json(system="s", parts=[])
+    assert clock.sleeps == [pytest.approx(6.0)]
+
+
+def test_retries_keep_the_pace():
+    clock = Clock()
+    c = client(httpx.Response(503), httpx.Response(503), reply({}), usage=ExternalUsage(calls_per_minute=10), clock=clock)
+    c.generate_json(system="s", parts=[])
+    # backoff 1 s then pace tops it up to 6 s; backoff 2 s then 4 s more
+    assert clock.sleeps == [1.0, pytest.approx(5.0), 2.0, pytest.approx(4.0)] and c.usage.calls == 3
+
+
+def test_429_without_valid_retry_after_waits_a_minute():
+    for headers in ({}, {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}, {"Retry-After": "-5"}, {"Retry-After": "nan"}):
+        clock = Clock()
+        c = client(httpx.Response(429, headers=headers), reply({}), clock=clock)
+        c.generate_json(system="s", parts=[])
+        assert clock.sleeps == [60.0], headers
+    clock = Clock()
+    client(httpx.Response(429, headers={"Retry-After": "7"}), reply({}), clock=clock).generate_json(system="s", parts=[])
+    assert clock.sleeps == [7.0]
+
+
 @pytest.mark.parametrize("response, calls", [
     (httpx.Response(400, text=KEY), 1), (httpx.Response(401), 1), (httpx.Response(403), 1),
     (httpx.Response(500), 4), (reply({}, "MAX_TOKENS"), 1), (reply("  "), 1),
@@ -89,7 +174,7 @@ def test_failures_are_errors_without_the_key(response, calls):
 
 
 def test_call_cap():
-    c = client(reply({}), usage=ExternalUsage(max_calls=1))
+    c = client(reply({}), usage=ExternalUsage(max_calls=1, calls_per_minute=60000))
     c.generate_json(system="s", parts=[])
     with pytest.raises(ProviderError, match="trần"):
         c.generate_json(system="s", parts=[])
@@ -125,7 +210,7 @@ def real_env(tmp_path, monkeypatch):
         "FORBIDDEN_TERMS": "[]", "OCR_PROVIDER": "vision_llm", "LLM_PROVIDER": "gemini", "ASR_PROVIDER": "mock",
         "VISION_OCR_API_KEY": KEY, "LLM_API_KEY": KEY, "VISION_OCR_MODEL": "ocr-1", "LLM_MODEL": "llm-1",
         "ALLOW_EXTERNAL_UPLOAD": "true", "GEMINI_BASE_URL": "https://example.test/v1beta",
-        "MAX_EXTERNAL_CALLS_PER_RUN": "500",
+        "MAX_EXTERNAL_CALLS_PER_RUN": "500", "EXTERNAL_CALLS_PER_MINUTE": "60000",
     }.items():
         monkeypatch.setenv(name, value)
     speech = [(1, 9, "Các em xem cái này, hai ích cộng ba bằng bảy."), (10, 19, "Từ phương trình này suy ra ích.")]

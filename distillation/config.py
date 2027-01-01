@@ -72,6 +72,7 @@ class DistillationSettings(BaseSettings):
     allow_external_upload: bool = False
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     max_external_calls_per_run: int = Field(default=500, ge=1)
+    external_calls_per_minute: int = Field(default=10, ge=1)
     min_distinct_teacher_sources: int = Field(default=3, ge=1)
     forbidden_terms: list[str] = Field(default_factory=list)
 

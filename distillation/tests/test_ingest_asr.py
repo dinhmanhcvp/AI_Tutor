@@ -262,12 +262,14 @@ def test_faster_whisper_adapter_passes_float32_array_not_path(tmp_path: Path) ->
     class FakeModel:
         def transcribe(self, audio: Any, **kwargs: Any) -> tuple[Any, Any]:
             received["audio"] = audio
+            received["kwargs"] = kwargs
             return iter([]), SimpleNamespace(language="vi")
 
     adapter = FasterWhisperASRAdapter(
         model_factory=lambda *a, **k: FakeModel(), cuda_cache_clearer=lambda: None
     )
     assert adapter.transcribe(wav) == []
+    assert received["kwargs"]["condition_on_previous_text"] is False
     audio = received["audio"]
     assert isinstance(audio, np.ndarray)
     assert audio.dtype == np.float32

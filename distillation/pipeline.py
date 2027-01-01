@@ -99,7 +99,10 @@ class DistillationPipeline:
         for stage in initial_stages:
             self.register_stage(stage)
 
-        self.usage = ExternalUsage(max_calls=self.settings.max_external_calls_per_run)
+        self.usage = ExternalUsage(
+            max_calls=self.settings.max_external_calls_per_run,
+            calls_per_minute=self.settings.external_calls_per_minute,
+        )
         self.mock_providers = {
             name for name in ("asr", "ocr", "llm") if getattr(self.settings, f"{name}_provider") == "mock"
         }

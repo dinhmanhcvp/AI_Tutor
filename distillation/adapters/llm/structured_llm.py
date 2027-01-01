@@ -6,7 +6,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
@@ -27,11 +27,14 @@ class ExternalUsage:
     """Calls and tokens of one CLI run, shared by every real adapter."""
 
     max_calls: int = 500
+    calls_per_minute: int = 10
     calls: int = 0
     prompt_tokens: int = 0
     output_tokens: int = 0
     # Sticky for one video: a stage that swallows the exception must still end up FAILED.
     failure: Optional[ProviderError] = None
+    # Monotonic time of the last send per model: the RPM quota is per model, shared by all clients.
+    last_send: dict[str, float] = field(default_factory=dict)
 
 
 class GeminiClient:
@@ -46,6 +49,7 @@ class GeminiClient:
         timeout_sec: float = 120.0,
         max_retries: int = 3,
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
         transport: Optional[httpx.BaseTransport] = None,
     ) -> None:
         if not allow_external_upload:
@@ -68,6 +72,7 @@ class GeminiClient:
         self._api_key = api_key
         self._max_retries = max_retries
         self._sleep = sleep
+        self._clock = clock
         self._http = httpx.Client(timeout=timeout_sec, transport=transport)
 
     def identity(self, prompt: str = "") -> str:
@@ -117,6 +122,13 @@ class GeminiClient:
         for attempt in range(self._max_retries + 1):
             if self.usage.calls >= self.usage.max_calls:
                 raise self.fail(f"đã chạm trần {self.usage.max_calls} lần gọi (MAX_EXTERNAL_CALLS_PER_RUN).")
+            interval = 60.0 / max(1, self.usage.calls_per_minute)
+            previous = self.usage.last_send.get(self.model)
+            if previous is not None:
+                wait = interval - (self._clock() - previous)
+                if wait > 0:
+                    self._sleep(wait)
+            self.usage.last_send[self.model] = self._clock()
             self.usage.calls += 1
             delay = float(2**attempt)
             try:
@@ -136,9 +148,13 @@ class GeminiClient:
                 if response.status_code != 429 and response.status_code < 500:
                     raise self.fail(reason)
                 try:
-                    delay = max(0.0, float(response.headers.get("retry-after", "")))
-                except ValueError:  # absent or an HTTP date: keep the backoff
-                    pass
+                    retry_after = float(response.headers.get("retry-after", ""))
+                    if not 0.0 <= retry_after < float("inf"):
+                        raise ValueError
+                    delay = retry_after
+                except ValueError:  # absent, invalid or an HTTP date
+                    if response.status_code == 429:
+                        delay = RETRY_AFTER_CAP_SEC  # the quota window is one minute
             if attempt < self._max_retries:
                 self._sleep(min(delay, RETRY_AFTER_CAP_SEC))
         raise self.fail(f"hết lượt thử lại, {reason}")
