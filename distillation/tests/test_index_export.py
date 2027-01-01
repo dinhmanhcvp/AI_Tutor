@@ -200,3 +200,29 @@ def test_stage_writes_only_into_job_workspace(tmp_path):
     s6.IndexExportStage().execute(context)
     assert (settings.artifacts_dir / "j1" / "export" / "style_cards.json").exists()
     assert not settings.distilled_output_dir.exists()
+
+
+@pytest.mark.parametrize("failures", [3, None])  # None: the second rename never succeeds.
+def test_locked_rename_is_retried_then_restores_old_export(tmp_path, monkeypatch, failures):
+    out = tmp_path / "out"
+    s6.export_assets(two_jobs(), out)
+    before = snapshot(out)
+    real, tries, waits = s6.os.replace, [], []
+
+    def locked(source, target):
+        if ".new-" in str(source):
+            tries.append(1)
+            if failures is None or len(tries) <= failures:
+                raise PermissionError(5, "locked")
+        real(source, target)
+
+    monkeypatch.setattr(s6.os, "replace", locked)
+    if failures is None:
+        with pytest.raises(PermissionError):
+            s6.export_assets([job()], out, sleep=waits.append)
+        assert snapshot(out) == before and waits == list(s6.RENAME_RETRY_DELAYS)
+    else:
+        s6.export_assets([job()], out, sleep=waits.append)
+        assert snapshot(out) != before and len(waits) == failures
+    assert sum(s6.RENAME_RETRY_DELAYS) <= 2.0
+    assert [p.name for p in tmp_path.iterdir()] == ["out"]

@@ -12,4 +12,5 @@ Quyết định, giả định:
 - Đổi thư mục bằng hai lần rename: có khoảng rất ngắn không có thư mục; lần chạy sau tự khôi phục. Backend đang mở chroma thì lần đổi tên báo lỗi, bản cũ còn nguyên (chưa thử với tiến trình khác giữ khóa).
 
 Test: `PYTHONUTF8=1 python -m pytest distillation/tests/test_index_export.py -q` -> 8 passed, 2.34s.
+Sửa thêm: đổi tên thư mục thử lại khi PermissionError (`RENAME_RETRY_DELAYS`, tổng 1,95s, `sleep` tiêm qua `export_assets`); 10 passed.
 Việc tiếp theo: CLI gọi `export_assets` cho mọi job DONE, đăng ký `IndexExportStage` trong pipeline. Chưa chạy `scripts/gate.py` (agent khác đang sửa dở).

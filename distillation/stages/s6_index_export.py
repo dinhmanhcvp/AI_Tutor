@@ -9,8 +9,9 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import numpy as np
 from pydantic import BaseModel, Field
@@ -33,6 +34,8 @@ from distillation.stages.base import (
 MERGE_THRESHOLD = 0.88
 COLLECTION_NAME = "style_cards"
 CHROMA_DIR = "chroma_style_db"
+# Windows scanners and indexers hold files briefly; waits sum to just under 2 s.
+RENAME_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4, 0.8, 0.4)
 PROBLEMS_FILE = "isomorphic_problems.json"
 MANAGED_NAMES = (
     "style_cards.json",
@@ -237,7 +240,17 @@ def _write_chroma(path: Path, cards: list[dict]) -> None:
         client.close()  # Windows keeps the files locked otherwise and the directory swap fails.
 
 
-def _publish(out_dir: Path, files: dict[str, str], cards: list[dict]) -> None:
+def _rename(source: Path, target: Path, sleep: Callable[[float], None]) -> None:
+    for delay in RENAME_RETRY_DELAYS:
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            sleep(delay)
+    os.replace(source, target)
+
+
+def _publish(out_dir: Path, files: dict[str, str], cards: list[dict], sleep: Callable[[float], None]) -> None:
     """Build the new directory beside ``out_dir`` and swap it in."""
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     backup = out_dir.with_name(f".{out_dir.name}.old")
@@ -245,7 +258,7 @@ def _publish(out_dir: Path, files: dict[str, str], cards: list[dict]) -> None:
         if out_dir.exists():
             shutil.rmtree(backup)
         else:
-            os.replace(backup, out_dir)  # A previous run died between the two renames.
+            _rename(backup, out_dir, sleep)  # A previous run died between the two renames.
     staging = Path(tempfile.mkdtemp(prefix=f".{out_dir.name}.new-", dir=out_dir.parent))
     try:
         if out_dir.exists():
@@ -261,19 +274,25 @@ def _publish(out_dir: Path, files: dict[str, str], cards: list[dict]) -> None:
         _write_chroma(staging / CHROMA_DIR, cards)
         # shortcut: two renames, not one atomic swap; readers may briefly see no directory.
         if out_dir.exists():
-            os.replace(out_dir, backup)
+            _rename(out_dir, backup, sleep)
         try:
-            os.replace(staging, out_dir)
+            _rename(staging, out_dir, sleep)
         except OSError:
             if backup.exists():
-                os.replace(backup, out_dir)
+                _rename(backup, out_dir, sleep)
             raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     shutil.rmtree(backup, ignore_errors=True)
 
 
-def export_assets(jobs: list[JobExport], out_dir: Path, *, min_sources: int = 1) -> ExportReport:
+def export_assets(
+    jobs: list[JobExport],
+    out_dir: Path,
+    *,
+    min_sources: int = 1,
+    sleep: Callable[[float], None] = time.sleep,
+) -> ExportReport:
     """Merge ``jobs`` and replace the managed files in ``out_dir``."""
     out_dir = Path(out_dir).resolve()
     _check_verified(jobs)
@@ -305,7 +324,7 @@ def export_assets(jobs: list[JobExport], out_dir: Path, *, min_sources: int = 1)
         for name, doc in documents.items()
     }
     _check_no_teacher_ids(jobs, "\n".join(files.values()))
-    _publish(out_dir, files, cards)
+    _publish(out_dir, files, cards, sleep)
     report.counts = {name: len(items) for name, items in collections.items()} | {PROBLEMS_FILE: len(problems)}
     return report
 
