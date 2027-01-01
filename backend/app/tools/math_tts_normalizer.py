@@ -7,8 +7,10 @@ while rendering mathematical and physics expressions in idiomatic spoken Vietnam
 
 from __future__ import annotations
 
+import json
 import re
-from typing import Callable
+from pathlib import Path
+from typing import Callable, Optional
 
 FORBIDDEN_LATEX_CHARS: tuple[str, ...] = ("$", "\\", "^", "{", "}")
 
@@ -564,8 +566,20 @@ _BLACKBOARD_SETS: dict[str, str] = {
 class VietnameseMathTTSNormalizer:
     """Recursive parser + rule-based normalizer from LaTeX/Math/Physics to Vietnamese TTS."""
 
+    # Approved distilled lexicon: (boundary regex, spoken form). Empty unless explicitly loaded.
+    _lexicon: tuple[tuple[re.Pattern[str], str], ...] = ()
+
+    def set_lexicon(self, rules: list[tuple[re.Pattern[str], str]]) -> None:
+        self._lexicon = tuple(rules)
+
     def normalize(self, text: str) -> str:
         """Convert mixed Vietnamese prose and LaTeX math into clean Vietnamese speech."""
+        if not self._lexicon:
+            return self._normalize_core(text, ())
+        return self._normalize_core(text, self._lexicon)
+
+    def _normalize_core(self, text: str, lexicon: tuple[tuple[re.Pattern[str], str], ...]) -> str:
+        """Core pipeline; `lexicon` rules are applied as protected placeholders after math delimiters are stripped."""
         if not text or not text.strip():
             return ""
 
@@ -581,6 +595,13 @@ class VietnameseMathTTSNormalizer:
         s = s.replace(r"\(", " ").replace(r"\)", " ")
         s = s.replace(r"\[", " ").replace(r"\]", " ")
         s = s.replace("\u2212", "-").replace("²", "^2").replace("³", "^3")
+        placeholders: list[str] = []
+        for rule_idx, (rule_re, spoken) in enumerate(lexicon):
+            def _protect(_m: re.Match[str], idx: int = rule_idx) -> str:
+                return f" {chr(_LEXICON_PLACEHOLDER_BASE + idx)} "
+
+            s = rule_re.sub(_protect, s)
+            placeholders.append(spoken)
         s = _THOUSANDS_COMMA_RE.sub(lambda m: m.group(0).replace(",", ""), s)
         s = _DECIMAL_COMMA_RE.sub(r"\1.\2", s)
 
@@ -642,6 +663,8 @@ class VietnameseMathTTSNormalizer:
         )
 
         # 15. Final zero-leak safety net: purge any residual forbidden LaTeX characters
+        for rule_idx, spoken in enumerate(placeholders):
+            s = s.replace(chr(_LEXICON_PLACEHOLDER_BASE + rule_idx), spoken)
         s = self._purge_residual_latex(s)
 
         return s
@@ -1064,6 +1087,49 @@ class VietnameseMathTTSNormalizer:
 
 
 _default_normalizer = VietnameseMathTTSNormalizer()
+
+
+_LEXICON_PLACEHOLDER_BASE = 0xE100  # private-use code points protect lexicon output from later rules
+_LEXICON_FORBIDDEN_CHARS = frozenset("\\$^_{}")
+
+
+def load_distilled_lexicon(path: str | Path, normalizer: Optional[VietnameseMathTTSNormalizer] = None) -> int:
+    """Load approved distilled pronunciation entries into `normalizer` (default: the module one).
+
+    Only `approved=True` entries are used; entries whose spoken form still holds LaTeX characters are
+    dropped; patterns already handled by the built-in rules are never overridden. A missing or corrupt
+    file is ignored. Returns the number of active rules. Never called automatically at import.
+    """
+    target = normalizer or _default_normalizer
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        items = raw["items"] if isinstance(raw, dict) else raw
+        if not isinstance(items, list):
+            return 0
+    except Exception:  # noqa: BLE001 - lexicon is optional
+        return 0
+
+    base = VietnameseMathTTSNormalizer()  # lexicon-free reference used to detect existing rules
+    rules: list[tuple[int, re.Pattern[str], str]] = []
+    for item in items:
+        if not isinstance(item, dict) or item.get("approved") is not True:
+            continue
+        pattern, spoken = item.get("latex_pattern"), item.get("spoken_vi")
+        if not isinstance(pattern, str) or not isinstance(spoken, str):
+            continue
+        pattern, spoken = pattern.strip(), " ".join(spoken.split())
+        if not pattern or not spoken or any(ch in _LEXICON_FORBIDDEN_CHARS for ch in spoken):
+            continue
+        # Existing behaviour wins: if built-in rules change the pattern beyond residual purging, skip it.
+        if base.normalize(pattern) != base._purge_residual_latex(pattern):
+            continue
+        compiled = re.compile(
+            r"(?<![A-Za-z0-9_\\À-ỹ])" + re.escape(pattern) + r"(?![A-Za-z0-9_À-ỹ])"
+        )
+        rules.append((len(pattern), compiled, spoken))
+    rules.sort(key=lambda r: -r[0])  # longest pattern first
+    target.set_lexicon([(rx, sp) for _, rx, sp in rules])
+    return len(rules)
 
 
 def normalize_vietnamese_math_tts(text: str) -> str:

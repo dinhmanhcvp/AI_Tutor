@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 import re
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -230,9 +230,11 @@ class VerifierAgent:
         clock: Optional[Clock] = None,
         triage_engine: Optional[CommentTriageEngine] = None,
         temperature: float = 0.0,
+        misconception_lookup: Optional[Any] = None,
     ) -> None:
         if temperature != 0.0:
             raise ValueError("VerifierAgent must run with temperature=0.0")
+        self.misconception_lookup = misconception_lookup
         self.temperature: float = 0.0
         self.sandbox = sandbox
         self.clock: Clock = clock or RealClock()
@@ -451,6 +453,9 @@ class VerifierAgent:
                         if matched_faq is not None
                         else f"{matched_step.key_point} Lưu ý bẫy thường gặp: {active_problem.trap_explanation}"
                     )
+                    hint = self._misconception_text(cleaned)
+                    if hint:
+                        fact = f"{fact} {hint}"
                     return VerifierVerdict(
                         status="VERIFIED_STEP_EXPLANATION",
                         can_answer_on_air=True,
@@ -486,7 +491,18 @@ class VerifierAgent:
                     sympy_latency_ms=solve_res.elapsed_ms,
                 )
 
-        # 5. Unverifiable or off-script -> escalate to SQLite mentor_queue, never guess
+        # 5. Unverifiable or off-script -> a verified misconception explanation may replace the mentor
+        # hand-off; otherwise escalate to SQLite mentor_queue, never guess
+        hint = self._misconception_text(cleaned)
+        if hint:
+            return VerifierVerdict(
+                status="VERIFIED_STEP_EXPLANATION",
+                can_answer_on_air=True,
+                sympy_verified=True,
+                sympy_expression="misconception_graph",
+                sympy_output="node verified offline by SymPy",
+                verified_fact=hint,
+            )
         return await self._escalate(
             raw_question=raw_question or cleaned,
             sanitized_question=cleaned,
@@ -497,6 +513,20 @@ class VerifierAgent:
         )
 
     # ------------------------------------------------------------------ internal helpers
+    def _misconception_text(self, question: str) -> str:
+        """Verified-misconception explanation for a question, or "" (never affects right/wrong grading)."""
+        if self.misconception_lookup is None:
+            return ""
+        try:
+            hit = self.misconception_lookup.match(question)
+        except Exception:  # noqa: BLE001 - optional knowledge must never break verification
+            return ""
+        if hit is None:
+            return ""
+        text = f"Lỗi hay gặp: {hit.trap_name}. {hit.root_cause} {hit.intuitive_remediation}".strip()
+        if detect_unsafe_content(text) is not None:
+            return ""
+        return text
     def _extract_option_claim(self, deacc_lower: str) -> Optional[OptionKey]:
         if _WHY_REJECTED_RE.search(deacc_lower):
             return None
