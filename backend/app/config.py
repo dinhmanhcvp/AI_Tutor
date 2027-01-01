@@ -43,16 +43,23 @@ class AppSettings(BaseSettings):
     problem_bank_path: Path = Field(default=PROJECT_ROOT / "backend" / "data" / "problem_bank_sample.json")
     media_tts_dir: Path = Field(default=PROJECT_ROOT / "backend" / "data" / "media" / "tts")
     exports_dir: Path = Field(default=PROJECT_ROOT / "exports")
+    distilled_data_dir: Path = Field(default=PROJECT_ROOT / "backend" / "data" / "distilled")
 
     # External API keys (only required when switching off mock providers)
     youtube_api_key: str = ""
     youtube_broadcast_id: str = ""
     facebook_access_token: str = ""
     facebook_live_video_id: str = ""
+    allow_external_upload: bool = False  # Viewer text leaves this machine only when true.
     gemini_api_key: str = ""
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    tutor_llm_model: str = "gemini-3.1-flash-lite"
     openai_api_key: str = ""
     elevenlabs_api_key: str = ""
     edge_tts_voice: str = "vi-VN-NamMinhNeural"
+
+    # Operator access to /studio; an empty token disables remote control.
+    studio_token: str = ""
 
 
 def get_settings() -> AppSettings:
