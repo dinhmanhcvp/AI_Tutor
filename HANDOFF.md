@@ -1,6 +1,6 @@
 # HANDOFF: trạng thái chung (người điều phối cập nhật)
 
-Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p4. Quy trình ở `AGENTS.md`; chi tiết từng task ở `handoff/<task-id>.md`.
+Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p5. Quy trình ở `AGENTS.md`; chi tiết từng task ở `handoff/<task-id>.md`.
 
 | Task | Trạng thái | Model | Ghi chú |
 |---|---|---|---|
@@ -18,6 +18,8 @@ Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p4. Quy trình ở `AGENT
 | distill-p4a | ACCEPTED 01/01 | Claude Sonnet (subagent) | Adapter Gemini cho OCR và LLM, mới thử bằng HTTP giả, CHƯA gọi thật. Chặn gửi ra ngoài khi `ALLOW_EXTERNAL_UPLOAD` chưa bật; chặn export job mock. OCR chưa cache từng ảnh: hỏng giữa stage thì trả tiền lại từ đầu. `LLM_PROVIDER` dùng chung tên biến với backend |
 | distill-p4b | ACCEPTED 01/01 | Claude Sonnet (subagent) | Evals 4 chỉ số PASS (đo cổng lọc, không đo chất lượng model thật), README vận hành |
 | distill-p4c | ACCEPTED 01/01 | Claude Sonnet (subagent) | Lời nhắc Stage 4 nêu đúng cú pháp cổng Stage 5 đòi; hai ví dụ trong lời nhắc qua được cổng thật |
+| distill-p5-asr-wav | ACCEPTED 01/01 | claude-sonnet-5-5-medium | Adapter tự đọc WAV (PyAV 19 làm hỏng faster-whisper). Đã chạy Whisper medium THẬT qua adapter; WAV sai định dạng bị từ chối. WAV rỗng vẫn được nhận |
+| distill-p6-asr-context | DOING | claude-sonnet-5-5-medium | Tắt `condition_on_previous_text`: medium từng bịa lặp câu trước ở 1 đoạn 30 giây |
 | Chạy thử thật | TODO, LÀM TIẾP THEO | | Một đoạn 3 đến 5 phút với ASR, OCR, LLM thật. Cần chủ dự án quyết trước: dịch vụ và khóa API, tải model ASR nào (Whisper hay tinyasr), đồng ý gửi ảnh bảng và lời giảng ra ngoài, và khai `FORBIDDEN_TERMS` trong `.env` |
 | core-p3, core-p4 | TODO | | Làm sau khi chạy thử thật đạt. core-p3 phải nối `StyleRetriever`, `MisconceptionLookup`, `load_distilled_lexicon` vào `StreamHarness` |
 
@@ -29,6 +31,7 @@ Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p4. Quy trình ở `AGENT
 - Chưng cất không huấn luyện lại model: nó tạo kho mẫu giảng, lỗi sai và cách đọc để đưa vào prompt. Cần video bài giảng thật mà dự án có quyền dùng; chủ dự án đã gửi 8 link YouTube (khoảng 7 giờ 20 phút, Vật lý THPT, cùng MỘT nguồn), danh sách ở `distillation/workspace/sources.local.csv` (ngoài git, chỉ có trên máy này). Chủ dự án xác nhận giáo viên đã đồng ý cho dùng (30/12/2026); nên giữ bản đồng ý bằng văn bản. Vẫn hỏi chủ dự án trước mỗi lần tải và trước khi gửi nội dung video tới API ngoài. Không ghi tên giáo viên vào repo.
 - Ổ C chỉ còn 12 GB trống.
 - Video thử `distillation/workspace/raw/l4oL90D7-ac.mp4` (chỉ có trên máy này): 94 phút, 1152x720, AV1. Webcam ở góc dưới phải, khoảng `960,430,1152,720`; thanh công cụ trên cùng `0,0,1152,85` cũng phải loại trừ. Trang đề CUỘN lên xuống, nên keyframe và `newly_written_latex` phải chịu được cuộn trang. Tên giáo viên và thương hiệu in ngay trên đề (watermark, chân trang, đầu mỗi câu), nên khử danh tính phải chạy cả trên chữ OCR.
+- Whisper trên máy này (01/01/2027): small và medium có sẵn, large-v3 thiếu trọng số; GPU không chạy được vì thiếu `cublas64_12.dll`, nên `.env` đặt medium, CPU, int8. Medium đúng ký hiệu (M1, 2F) nhưng hay sai từ ngắn: "đáp án" thành "đoán", "chịu" thành "triệu", "gia tốc" thành "da tốc". Đoạn thử 4 phút (35:00 đến 39:00) ở `distillation/workspace/probe/real/clip.mp4`; webcam che bằng `965,415,1152,720`. Không đặt `LLM_PROVIDER`/`OCR_PROVIDER` thật trong `.env` (dùng chung với backend), chỉ đặt lúc chạy.
 - Máy không có `ffprobe`, chỉ có `ffmpeg`.
 - Mã chưa nghiệm thu chỉ nằm trên máy làm việc, chưa có trên GitHub (xem `git status`).
 - Giọng đọc (Core Phase 4): chủ dự án muốn dùng VieNeu-TTS. Đề xuất bản v3 Turbo (Apache-2.0, chạy tại chỗ, 48 kHz, có giọng dựng sẵn) làm giọng chính, Edge-TTS dự phòng. Không nhân bản giọng giáo viên. Bản v4 chỉ có qua API; bản 0.3B-q4-gguf ghi giấy phép phi thương mại. Chưa thử trên máy này. Nhận giọng nói (ASR) vẫn cần Whisper/PhoWhisper.

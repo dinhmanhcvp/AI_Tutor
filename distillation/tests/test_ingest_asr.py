@@ -241,6 +241,60 @@ def test_prosody_metrics_wpm_question_pause_and_turn_words() -> None:
     assert stats.turn_word_count == pytest.approx(26 / 3.0, rel=1e-3)
 
 
+def _write_wav(path: Path, samples: list[int], *, rate: int = 16000, channels: int = 1) -> Path:
+    import struct
+
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+    return path
+
+
+def test_faster_whisper_adapter_passes_float32_array_not_path(tmp_path: Path) -> None:
+    import numpy as np
+
+    samples = [0, 16384, -16384, 32767, -32768, 8192]
+    wav = _write_wav(tmp_path / "a.wav", samples)
+    received: dict[str, Any] = {}
+
+    class FakeModel:
+        def transcribe(self, audio: Any, **kwargs: Any) -> tuple[Any, Any]:
+            received["audio"] = audio
+            return iter([]), SimpleNamespace(language="vi")
+
+    adapter = FasterWhisperASRAdapter(
+        model_factory=lambda *a, **k: FakeModel(), cuda_cache_clearer=lambda: None
+    )
+    assert adapter.transcribe(wav) == []
+    audio = received["audio"]
+    assert isinstance(audio, np.ndarray)
+    assert audio.dtype == np.float32
+    assert audio.shape == (len(samples),)
+    expected = np.array(samples, dtype=np.float32) / 32768.0
+    assert np.allclose(audio, expected)
+    assert float(audio.min()) >= -1.0 and float(audio.max()) < 1.0
+
+
+@pytest.mark.parametrize(
+    ("rate", "channels", "needle"),
+    [(44100, 1, "44100 Hz"), (16000, 2, "2 channel")],
+)
+def test_faster_whisper_adapter_rejects_wrong_wav_format(
+    tmp_path: Path, rate: int, channels: int, needle: str
+) -> None:
+    wav = _write_wav(tmp_path / "b.wav", [0, 1, 2, 3], rate=rate, channels=channels)
+    loaded: list[int] = []
+    adapter = FasterWhisperASRAdapter(
+        model_factory=lambda *a, **k: loaded.append(1), cuda_cache_clearer=lambda: None
+    )
+    with pytest.raises(ValueError, match="expected PCM 16-bit mono 16000 Hz") as exc:
+        adapter.transcribe(wav)
+    assert needle in str(exc.value)
+    assert loaded == []
+
+
 def test_faster_whisper_adapter_configurable_for_4gb_vram_and_releases_on_error(
     tmp_path: Path,
 ) -> None:
@@ -257,13 +311,12 @@ def test_faster_whisper_adapter_configurable_for_4gb_vram_and_releases_on_error(
     assert custom_settings.asr_model_size == "tiny"
     assert custom_settings.asr_compute_type == "int8"
 
-    fake_wav = tmp_path / "audio.wav"
-    fake_wav.write_bytes(b"RIFF_stub")
+    fake_wav = _write_wav(tmp_path / "audio.wav", [0, 100, -100, 200])
 
     events: list[str] = []
 
     class FakeModelSuccess:
-        def transcribe(self, path: str, **kwargs: Any) -> tuple[Any, Any]:
+        def transcribe(self, path: Any, **kwargs: Any) -> tuple[Any, Any]:
             _ = (path, kwargs)
             events.append("transcribe")
             word = SimpleNamespace(word="ích", start=0.0, end=0.5, probability=0.95)
@@ -298,7 +351,7 @@ def test_faster_whisper_adapter_configurable_for_4gb_vram_and_releases_on_error(
     err_events: list[str] = []
 
     class FakeModelOOM:
-        def transcribe(self, path: str, **kwargs: Any) -> tuple[Any, Any]:
+        def transcribe(self, path: Any, **kwargs: Any) -> tuple[Any, Any]:
             _ = (path, kwargs)
 
             def failing_generator() -> Any:

@@ -152,6 +152,32 @@ class MockASR(BaseASRAdapter):
         return generated
 
 
+def load_wav_float32_mono_16k(path: Path) -> Any:
+    """Read a Stage 0 WAV (PCM 16-bit, mono, 16 kHz) as float32 in [-1, 1].
+
+    Raises ``ValueError`` for any other format instead of misreading it.
+    """
+    import numpy as np
+
+    try:
+        with wave.open(str(path), "rb") as wav_file:
+            channels = wav_file.getnchannels()
+            sample_width = wav_file.getsampwidth()
+            rate = wav_file.getframerate()
+            comp = wav_file.getcomptype()
+            frames = wav_file.readframes(wav_file.getnframes())
+    except (wave.Error, EOFError) as exc:
+        raise ValueError(f"Cannot read WAV file {path}: {exc}") from exc
+
+    if comp != "NONE" or sample_width != 2 or channels != 1 or rate != 16000:
+        raise ValueError(
+            f"Unsupported WAV format for ASR in {path}: got {channels} channel(s), "
+            f"{sample_width * 8}-bit, {rate} Hz, compression {comp}; "
+            "expected PCM 16-bit mono 16000 Hz."
+        )
+    return np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
+
+
 class FasterWhisperASRAdapter(BaseASRAdapter):
     """VRAM-aware ``faster-whisper`` adapter with lazy loading and guaranteed teardown.
 
@@ -217,6 +243,8 @@ class FasterWhisperASRAdapter(BaseASRAdapter):
         if not resolved.is_file():
             raise FileNotFoundError(f"Audio WAV file does not exist: {resolved}")
 
+        audio = load_wav_float32_mono_16k(resolved)
+
         model: Any = None
         try:
             if self._model_factory is not None:
@@ -235,7 +263,7 @@ class FasterWhisperASRAdapter(BaseASRAdapter):
                 )
 
             raw_segments, _info = model.transcribe(
-                str(resolved),
+                audio,
                 language=language,
                 beam_size=self.beam_size,
                 vad_filter=self.vad_filter,
