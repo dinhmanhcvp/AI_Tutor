@@ -11,9 +11,11 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+import cv2
+import numpy as np
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
@@ -34,6 +36,7 @@ LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 class ServerSettings(AppSettings):
     allowed_origins: str = ""  # ALLOWED_ORIGINS: comma-separated, on top of localhost
+    public_web_url: str = "http://localhost:3000"  # PUBLIC_WEB_URL: what viewers' phones open from the QR code
 
 
 class ClientMessage(BaseModel):
@@ -56,6 +59,16 @@ def origin_allowed(origin: Optional[str], allowed: set[str]) -> bool:
         return parts.scheme in ("http", "https") and parts.hostname in LOCAL_HOSTS
     except ValueError:
         return False
+
+
+def qr_png(text: str) -> bytes:
+    """Black on white with the 4-module quiet zone scanners need."""
+    modules = cv2.QRCodeEncoder.create().encode(text)
+    # OpenCV may draw its own border; crop to the code so ours is exact.
+    rows, cols = np.where(modules == 0)
+    modules = modules[rows.min() : rows.max() + 1, cols.min() : cols.max() + 1]
+    image = np.kron(np.pad(modules, 4, constant_values=255), np.ones((12, 12), np.uint8))
+    return cv2.imencode(".png", image)[1].tobytes()
 
 
 async def _receive(ws: WebSocket) -> ClientMessage:
@@ -185,6 +198,12 @@ def create_app(
     @app.get("/api/check/{problem_id}")
     def get_check(problem_id: str) -> dict[str, Any]:
         return {"problem_id": problem_id, "questions": [public_view(q) for q in questions_or_404(problem_id)]}
+
+    @app.get("/api/qr/{problem_id}.png")
+    def get_qr(problem_id: str) -> Response:
+        questions_or_404(problem_id)  # never send viewers to a page that does not exist
+        url = f"{settings.public_web_url.rstrip('/')}/check?problem_id={quote(problem_id, safe='')}"
+        return Response(qr_png(url), media_type="image/png")
 
     @app.post("/api/check/{problem_id}")
     def post_check(problem_id: str, body: CheckAnswers) -> dict[str, Any]:

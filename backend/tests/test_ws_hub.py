@@ -1,6 +1,8 @@
 import asyncio
 import json
 
+import cv2
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -364,6 +366,17 @@ def test_check_404_reasons(tmp_path):
         reply = client.get(f"/api/check/{bank['problems'][0]['problem_id']}")
         assert reply.status_code == 404 and "2/3" in reply.json()["detail"]
         assert client.get("/api/check/khong-co").status_code == 404
+
+
+def test_qr_code_scans_to_the_public_check_page(tmp_path, sample_problem_bank):
+    problem_id = sample_problem_bank.problems[0].problem_id
+    with TestClient(create_app(make_settings(tmp_path, public_web_url="https://lop.example/"))) as client:
+        reply = client.get(f"/api/qr/{problem_id}.png")
+        assert reply.status_code == 200 and reply.headers["content-type"] == "image/png"
+        image = cv2.imdecode(np.frombuffer(reply.content, np.uint8), cv2.IMREAD_GRAYSCALE)
+        assert cv2.QRCodeDetector().detectAndDecode(image)[0] == f"https://lop.example/check?problem_id={problem_id}"
+        assert image[:48].min() == 255 and image[:, :48].min() == 255  # quiet zone
+        assert client.get("/api/qr/khong-co.png").status_code == 404
 
 
 def test_media_serves_only_its_folder(server, tmp_path):

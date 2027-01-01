@@ -54,18 +54,17 @@ TUTOR_SYSTEM_PROMPT = (
     "Chỉ diễn đạt ngắn gọn 1-3 câu dựa đúng trên VERIFIED_FACT đã kiểm chứng bằng SymPy."
 )
 
-_SYCOPHANTIC_AGREEMENT_RE = re.compile(
-    r"(?<!khong\s)(?<!chua\s)\b(?:"
-    r"em\s*noi\s*dung|ban\s*noi\s*dung|em\s*chon\s*dung|chinh\s*xac\s*roi|"
-    r"dong\s*y\s*voi\s*em|thay\s*nham|thay\s*giai\s*sai"
-    r")\b",
-    re.IGNORECASE,
+# Both matched on deaccented text. Over-blocking is fine: the fallback is the verified fact itself.
+_NEG = r"(?<!khong )(?<!chua )(?<!chang )(?<!khong he )"
+_AGREEMENT_RE = re.compile(
+    r"\b(?:(?:khong|chang|chua)(?: he| co gi)? (?:sai|nham)|(?:thay|co) (?:nham|giai sai)|"
+    + _NEG
+    + r"(?:dung (?:roi|day|do|the|vay|luon|nha|ma|y)|(?:la|cung|van) dung|chuan(?! (?:bi|hoa|muc))|chinh xac|"
+    r"hop ly|co ly|chi ly|phai roi|dong y|dong tinh|ok(?:e|ay|ela)?|on (?:roi|ap)|duoc (?:roi|day|do)|cu the|"
+    r"hoan toan dung|(?:em|ban) (?:noi|chon|tra loi|lam|nghi|tinh) dung|gioi (?:lam|qua)|tot lam))\b"
 )
-
-# Any confirmation is wrong unless the verdict is VERIFIED_CORRECT. Matched on deaccented text.
-_CONFIRMATION_RE = re.compile(
-    r"(?<!khong\s)(?<!chua\s)\b(?:dung\s*roi|chinh\s*xac|chuan\s*(?:roi|luon)|dung\s*(?:the|vay)|hoan\s*toan\s*dung|"
-    r"(?:noi|tra\s*loi|chon)\s*dung|dong\s*y)\b"
+_REFUTATION_RE = re.compile(
+    _NEG + r"\bsai\b|\b(?:chua|khong)(?: he| phai(?: la)?)? (?:dung|chinh xac|thuoc|tuong duong|chuan)\b"
 )
 
 REPLY_CACHE_SIZE = 200
@@ -294,7 +293,6 @@ class TutorPersonaAgent:
 
         problem_ctx = active_problem.problem_id if active_problem is not None else "general"
         user_prompt = (
-            f"PROBLEM_ID: {problem_ctx}\n"
             f"SANITIZED_STUDENT_QUESTION ({safe_q.ask_count} lượt hỏi): {safe_q.sanitized_text}\n"
             + (
                 "SOURCE: nội dung giáo viên đã duyệt, SymPy KHÔNG kiểm chứng\n"
@@ -382,6 +380,18 @@ class TutorPersonaAgent:
         ans = await self.answer_question(safe_q, verdict, active_problem=active_problem)
         return ans, self.build_qa_block(cluster, ans, active_problem, seq_index)
 
+    def build_chat_block(self, block_id: str, state: str, text: str, problem_id: Optional[str] = None) -> BlockSpec:
+        """A short spoken aside to the chat: no board change."""
+        return BlockSpec(
+            block_id=block_id,
+            state=state,  # type: ignore[arg-type]
+            problem_id=problem_id,
+            display_text=text,
+            speech_text=text,
+            avatar_mood="explaining",
+            board_actions=[avatar_set_state("explaining", offset_ms=0)],
+        )
+
     def build_qa_block(
         self,
         cluster: CommentCluster,
@@ -417,16 +427,11 @@ class TutorPersonaAgent:
     ) -> str:
         if not llm_reply:
             return grounded_fact
-        if verdict.status == "VERIFIED_INCORRECT":
-            deacc = strip_vietnamese_diacritics(llm_reply.lower())
-            has_refutation = bool(
-                re.search(r"\b(?:chua\s*dung|chua\s*chinh\s*xac|khong\s*dung|khong\s*thuoc|khong\s*tuong\s*duong|sai)\b", deacc)
-            )
-            if _SYCOPHANTIC_AGREEMENT_RE.search(deacc) or not has_refutation:
-                return grounded_fact
-        if verdict.status != "VERIFIED_CORRECT" and _CONFIRMATION_RE.search(
-            strip_vietnamese_diacritics(llm_reply.lower())
-        ):
+        plain = " ".join(strip_vietnamese_diacritics(llm_reply.lower()).split())
+        refutes = bool(_REFUTATION_RE.search(plain))
+        if verdict.status == "VERIFIED_CORRECT":
+            return grounded_fact if refutes else llm_reply
+        if _AGREEMENT_RE.search(plain) or (verdict.status == "VERIFIED_INCORRECT" and not refutes):
             return grounded_fact
         return llm_reply
 
@@ -625,7 +630,7 @@ class TutorPersonaAgent:
     def build_conversion_cta_blocks(self, problem: PreVerifiedProblem) -> list[BlockSpec]:
         check_url = f"/check?problem_id={problem.problem_id}"
         text = (
-            f"Để không bao giờ mất điểm ở bẫy câu {problem.problem_id} vừa rồi, "
+            f"Để không bao giờ mất điểm ở bẫy câu vừa rồi, "
             f"các em quét ngay mã QR trên góc màn hình để làm nhanh 3 câu chẩn đoán vá lỗ hổng nhé!"
         )
         return [

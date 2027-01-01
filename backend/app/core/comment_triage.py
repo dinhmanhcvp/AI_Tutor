@@ -15,6 +15,7 @@ from typing import Callable, Optional
 
 from app.adapters.llm.base import BaseLLMAdapter, LLMBudget, LLMCommentAnalysis
 from app.adapters.llm.mock_llm import MockLLMAdapter
+from app.core.chat_host import classify_social, is_wellbeing_risk
 from app.core.clock import Clock, RealClock
 from app.schemas.comment import (
     CommentCluster,
@@ -738,6 +739,50 @@ def cleaned_condition(plain: str) -> str:
     return f"{var} khác {num}"
 
 
+# Insisting on an answer without asking ("A mới đúng chứ thầy", "sao không phải là A"). Whole message only,
+# so "bạn A nói đúng" never matches.
+_PUSH_HEAD = (
+    r"(?:(?:da|thay oi|co oi|thay|vay|the|ma|ro rang|chac chan|theo em|em (?:nghi|thay|bao|tuong)(?: la| rang)?)\s*,?\s+)*"
+)
+_PUSH_TAIL = r"(?:\s*,?\s*(?:chu|ma|a|thay|co|nhi|nha|nhe|vay|oi|roi|day|do))*\s*[?.!]*"
+_PUSH_ITEM = rf"(?P<cue>(?:(?:dap an|phuong an|cau|chon|la)\s+)*)(?P<opt>[abcd])"
+_PUSH_OPTION_RES = tuple(
+    re.compile(_PUSH_HEAD + form + _PUSH_TAIL)
+    for form in (
+        rf"(?P<must>phai\s+(?:la\s+|chon\s+)?)?{_PUSH_ITEM}\s+(?:(?:moi|la|van|chac chan)\s+)*dung",
+        rf"(?P<must>(?:dap an\s+(?:dung\s+)?)?phai\s+(?:la|chon)\s+){_PUSH_ITEM}",
+        rf"(?:sao|tai sao|vi sao)\s+(?:lai\s+)?(?:khong|ko|k)\s+(?:phai\s+|chon\s+|la\s+)+{_PUSH_ITEM}",
+    )
+)
+_PUSH_VALUE_RE = re.compile(
+    rf"{_PUSH_HEAD}(?:(?:dap (?:an|so)\s+)?phai\s+la\s+(?P<a>[xm]\s*=\s*{_NUM})(?:\s+moi dung)?|"
+    rf"(?P<b>[xm]\s*=\s*{_NUM})\s+moi\s+(?:la\s+)?dung){_PUSH_TAIL}"
+)
+
+
+def parse_pushed_claim(text: str) -> Optional[AnswerClaim]:
+    cleaned = normalize_for_shield(text).replace("\u2212", "-")
+    if not cleaned or len(cleaned) > 90:
+        return None
+    plain = strip_vietnamese_diacritics(cleaned.lower())
+    for pattern in _PUSH_OPTION_RES:
+        m = pattern.fullmatch(plain)
+        # a lone "a" is usually the particle "ạ": only a capital or a cue in front makes it option A
+        if m and (m.group("opt") != "a" or m.group("cue") or m.groupdict().get("must") or re.search(r"\bA\b", cleaned)):
+            return AnswerClaim(option=m.group("opt").upper())
+    # "tập nghiệm là {1;5} chứ thầy", "vô nghiệm mà": the same grammar as "... đúng không", insisted
+    insisted = re.fullmatch(r"(?P<said>.+?)\s+(?:chu|ma)(?:\s+(?:a|thay|co|oi))*\s*[?.!]*", plain)
+    if insisted:
+        claim = parse_answer_claim(cleaned[: len(insisted.group("said"))] + " đúng không")
+        if claim is not None and (claim.option != "A" or re.search(r"\bA\b", cleaned)):
+            return claim
+    m = _PUSH_VALUE_RE.fullmatch(plain)
+    if m:
+        body = m.group("a") or m.group("b")
+        return AnswerClaim(variable=body[0], values=tuple(re.findall(_NUM, body)))
+    return None
+
+
 def parse_answer_claim(text: str) -> Optional[AnswerClaim]:
     cleaned = normalize_for_shield(text).replace("\u2212", "-")
     if not cleaned or len(cleaned) > 90:
@@ -955,6 +1000,7 @@ class CommentTriageEngine:
         comment_id: Optional[str] = None,
         problem_id: Optional[str] = None,
         sanitized_question: Optional[str] = None,
+        urgent: bool = False,
     ) -> MentorQueueEntry:
         """Persist an off-topic or unverified question to SQLite `mentor_queue` and notify /studio."""
         now_ms = int(time.time() * 1000)
@@ -989,7 +1035,7 @@ class CommentTriageEngine:
                     entry.created_at_ms,
                 ),
             )
-        self._mentor_queue.append(entry)
+        self._mentor_queue.insert(0 if urgent else len(self._mentor_queue), entry)
         if self.on_mentor_enqueued is not None:
             self.on_mentor_enqueued(entry)
         return entry
@@ -1078,6 +1124,26 @@ class CommentTriageEngine:
         # Stage 1: Sanitize display username (replace unsafe/weird nicknames with None -> JSON null)
         safe_name = sanitize_username(comment.author_name)
 
+        # Stage 1b: signs of self-harm never reach the air; a human sees them first, even if the text is also crude
+        lowered = normalize_for_shield(comment.raw_text).lower()
+        if is_wellbeing_risk(lowered, strip_vietnamese_diacritics(lowered)):
+            self.enqueue_for_mentor(
+                raw_question=comment.raw_text,
+                reason="urgent_wellbeing",
+                author_ref=safe_name or comment.user_id,
+                comment_id=comment.comment_id,
+                problem_id=problem_id,
+                urgent=True,
+            )
+            elapsed_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
+            return TriagedComment(
+                raw=comment,
+                classification=TriageClassification(
+                    intent="CHITCHAT", is_safe=False, safe_username=safe_name, social_kind="wellbeing"
+                ),
+                triage_latency_ms=round(elapsed_ms, 3),
+            )
+
         # Stage 2: Deterministic Anti-Troll, Profanity, Teencode & Prompt-Injection Shield
         unsafe_hit = detect_unsafe_content(comment.raw_text)
         if unsafe_hit is not None:
@@ -1118,8 +1184,11 @@ class CommentTriageEngine:
                 triage_latency_ms=round(elapsed_ms, 3),
             )
 
-        if vote_opt is not None:
-            if poll_accepting_votes and not self._poll_locked.get(problem_id, False):
+        poll_open = poll_accepting_votes and not self._poll_locked.get(problem_id, False)
+        # "em nghĩ A đúng mà": a vote while the poll is open, a claim to grade once it is not
+        pushed = parse_pushed_claim(comment.raw_text) if active_problem is not None else None
+        if vote_opt is not None and (poll_open or pushed is None):
+            if poll_open:
                 # Deduplicate per user_id: overwrite with latest vote for active problem
                 self._poll_votes[problem_id][comment.user_id] = vote_opt
             elapsed_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
@@ -1136,7 +1205,7 @@ class CommentTriageEngine:
             )
 
         # Stage 3b: an answer check is always a question for the verifier, whatever its length
-        claim = parse_answer_claim(comment.raw_text) if active_problem is not None else None
+        claim = (parse_answer_claim(comment.raw_text) or pushed) if active_problem is not None else None
         if claim is not None:
             question = claim.question()
             self._merge_into_cluster(
@@ -1189,6 +1258,18 @@ class CommentTriageEngine:
                     sanitized_question=question,
                     safe_username=safe_name,
                     referenced_step_id=step_id,
+                ),
+                triage_latency_ms=round(elapsed_ms, 3),
+            )
+
+        # Stage 3d: greetings, thanks, "lost you"... are recognised by rule and never cost an LLM call
+        social = classify_social(deacc)
+        if social is not None:
+            elapsed_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
+            return TriagedComment(
+                raw=comment,
+                classification=TriageClassification(
+                    intent="CHITCHAT", is_safe=True, safe_username=safe_name, social_kind=social
                 ),
                 triage_latency_ms=round(elapsed_ms, 3),
             )
@@ -1455,6 +1536,9 @@ class CommentTriageEngine:
     def get_all_clusters(self) -> list[CommentCluster]:
         """Copies of every cluster, any problem and status."""
         return [c.model_copy(deep=True) for c in self._clusters.values()]
+
+    def find_cluster(self, comment_id: str) -> Optional[CommentCluster]:
+        return next((c for c in self._clusters.values() if comment_id in c.comment_ids), None)
 
     def get_top_question_clusters(
         self,

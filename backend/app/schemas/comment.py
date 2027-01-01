@@ -48,6 +48,7 @@ class TriageClassification(BaseModel):
     extracted_math_expr: Optional[str] = None
     referenced_step_id: Optional[str] = None
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    social_kind: Optional[str] = None
 
 
 class TriagedComment(BaseModel):

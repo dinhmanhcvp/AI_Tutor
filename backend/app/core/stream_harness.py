@@ -27,6 +27,7 @@ from app.adapters.tts.base import BaseTTSAdapter
 from app.agents.tutor_persona_agent import SanitizedQuestion, TutorAnswerResult, TutorPersonaAgent
 from app.agents.verifier_agent import VerifierAgent, VerifierVerdict
 from app.core.audio_choreographer import AudioChoreographer, BlockSpec, PlaybackOutcome
+from app.core.chat_host import Candidate, ChatHost, short_point
 from app.core.clock import Clock
 from app.core.comment_triage import CommentTriageEngine
 from app.core.state_machine import StreamDirectorFSM, StreamState, TransitionRecord
@@ -64,6 +65,11 @@ class SessionSummary:
     clusters_escalated: int = 0
     sqlite_mentor_queue_count: int = 0
     sqlite_moderation_log_count: int = 0
+    # Comments the host picked up, and how each one ended
+    chat_read: int = 0
+    chat_answered: int = 0
+    chat_deferred: int = 0
+    chat_cancelled: int = 0
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -72,6 +78,9 @@ MAX_ANSWERS_PER_QA_WINDOW = 2
 MAX_PENDING_OFF_TOPIC = 10
 # Longest the QA window waits for a prepared answer; stays under the 3s silence rule with TTS on top.
 QA_ANSWER_WAIT_SEC = 2.0
+# A passing answer longer than this (about 12 seconds of speech) waits for the QA window.
+MAX_GLANCE_ANSWER_CHARS = 220
+MIN_COUNTDOWN_SEC_FOR_CHAT = 15
 
 
 class StreamHarness:
@@ -180,6 +189,10 @@ class StreamHarness:
         self.problems_completed = 0
         self.last_triage_ms: float = 0.0
         self._seen_authors: set[str] = set()
+
+        self.chat_host = ChatHost()
+        self._held_clusters: set[str] = set()
+        self._chat_seq = 0
 
         # Off-topic questions: solved answers waiting for a QA window, and the once-per-problem deferral line
         self._off_topic_solved: list[tuple[CommentCluster, VerifierVerdict]] = []
@@ -328,6 +341,7 @@ class StreamHarness:
                 await asyncio.gather(*bg_events, return_exceptions=True)
             self._bg_event_tasks.clear()
 
+        self.chat_host.finalize()
         virtual_sec = max(0.0, (self.clock.now_ms() - start_virtual_ms) / 1000.0)
         wall_sec = round(time.perf_counter() - start_wall, 4)
         mentor_cnt, mod_cnt = self._query_sqlite_counts()
@@ -352,6 +366,7 @@ class StreamHarness:
             clusters_escalated=self.clusters_escalated,
             sqlite_mentor_queue_count=mentor_cnt,
             sqlite_moderation_log_count=mod_cnt,
+            **self.chat_host.counts(),
         )
 
     # ------------------------------------------------------------------ Loop 1: Ingestion & Triage
@@ -408,6 +423,7 @@ class StreamHarness:
         for item in triaged:
             intent = item.classification.intent
             self.intent_counts[intent] += 1
+            self._offer_to_host(item)
             if item.classification.is_safe and intent == "STEP_QUESTION":
                 saw_question = True
             elif item.classification.is_safe and intent == "OFF_TOPIC_MATH":
@@ -426,6 +442,22 @@ class StreamHarness:
                 },
             )
         await self._emit_telemetry()
+
+    def _offer_to_host(self, item: TriagedComment) -> None:
+        found = item.classification
+        kind = "question" if found.intent == "STEP_QUESTION" else found.social_kind
+        if not found.is_safe or kind is None:
+            return  # unsafe, spam or unrecognised: silently ignored
+        candidate = Candidate(
+            comment_id=item.raw.comment_id,
+            user_id=item.raw.user_id,
+            kind=kind,
+            name=found.safe_username,
+            text=item.raw.raw_text,
+            at_ms=self.clock.now_ms(),
+        )
+        if self.chat_host.offer(candidate):
+            self._fire_ws_event("ERROR", {"reason": "Có người xem báo mất tiếng hoặc mờ hình, kiểm tra đường truyền."})
 
     async def _handle_off_topic(self, item: TriagedComment, active_problem: Optional[PreVerifiedProblem]) -> None:
         # No approval UI exists for these, so mentor-approval mode never auto-airs a solved one.
@@ -527,6 +559,113 @@ class StreamHarness:
 
         return not self._end_requested and self.fsm.state != StreamState.SAFE_FALLBACK
 
+    async def _glance_at_chat(self, expected: StreamState) -> bool:
+        """Between two lesson blocks, answer a fresh comment or two. True if a chat line was aired."""
+        if self._end_requested or self.fsm.is_paused or self.fsm.state != expected:
+            return False
+        if expected == StreamState.COMMENT_QA_WINDOW:
+            return False
+        host, index = self.chat_host, self.fsm.problem_index
+        if not host.ready(self.clock.now_ms(), index):
+            return False
+        problem = self.current_problem
+        # Until the poll is locked nothing may hint at the answer.
+        before_lock = expected in (StreamState.INTRO_HOOK, StreamState.PRESENT_PROBLEM, StreamState.COUNTDOWN_POLL)
+        taught: Sequence = ()
+        if expected == StreamState.STEP_BY_STEP_SOLUTION:
+            taught = problem.verified_steps[: self.fsm.cursor]
+        elif expected in (StreamState.CONVERSION_CTA, StreamState.TRANSITION_OR_OUTRO):
+            taught = problem.verified_steps
+        taught_ids = {s.step_id for s in taught}
+
+        def _eligible(c: Candidate) -> bool:
+            if c.kind != "question":
+                return True
+            cluster = self.triage_engine.find_cluster(c.comment_id)
+            if cluster is None or cluster.problem_id != problem.problem_id or cluster.status in ("ANSWERED", "SKIPPED"):
+                return False
+            if before_lock:  # only "is it B?": it gets a no-comment line
+                return cluster.normalized_signature.startswith("claim:") and cluster.cluster_id not in self._held_clusters
+            return cluster.referenced_step_id in taught_ids and (
+                not self.mentor_approval_required or cluster.status == "APPROVED"
+            )
+
+        batch = host.select(self.clock.now_ms(), _eligible)
+        if not batch:
+            return False
+        ids = [c.comment_id for c in batch]
+        kind = batch[0].kind
+        names = [c.name for c in batch]
+        cluster: Optional[CommentCluster] = None
+        outcome_name = "answered"
+        self._chat_seq += 1
+        try:
+            if kind == "question":
+                cluster = self.triage_engine.find_cluster(ids[0])
+                assert cluster is not None
+                ids = list(cluster.comment_ids)
+                names = list(cluster.safe_usernames)
+            if cluster is not None and not before_lock:
+                verdict = await self.clock.wait_for(self._verdict_for(cluster, problem), timeout=QA_ANSWER_WAIT_SEC)
+                ans = await self.tutor_agent.answer_question(
+                    SanitizedQuestion.from_cluster(cluster), verdict, active_problem=problem, use_llm=False
+                )
+                if len(ans.spoken_answer) > MAX_GLANCE_ANSWER_CHARS:  # say just the verified key point
+                    point = next(s.key_point for s in taught if s.step_id == cluster.referenced_step_id)
+                    brief = host.line("step", names, point) if short_point(point) else ""
+                    ans = ans.model_copy(update={"spoken_answer": brief or ans.spoken_answer})
+                if ans.escalated_to_mentor or len(ans.spoken_answer) > MAX_GLANCE_ANSWER_CHARS:
+                    host.drop(batch)  # left for the QA window
+                    return False
+                spec = self.tutor_agent.build_qa_block(cluster, ans, problem).model_copy(
+                    update={"block_id": f"blk_chat_{self._chat_seq}", "state": expected.value}
+                )
+            else:
+                if cluster is not None:
+                    self._held_clusters.add(cluster.cluster_id)
+                    text = host.line("hold", names)
+                else:
+                    # the step just taught; in the transition it belongs to the problem just closed
+                    text = host.line(kind, names, taught[-1].key_point if taught else "")
+                spec = self.tutor_agent.build_chat_block(
+                    f"blk_chat_{self._chat_seq}",
+                    expected.value,
+                    text,
+                    problem.problem_id if self.fsm.is_playing else None,
+                )
+            if self._end_requested or self.fsm.state != expected or self.fsm.is_paused:
+                return False
+            host.pick(ids)
+            if kind == "material":
+                for c in batch:
+                    self.triage_engine.enqueue_for_mentor(
+                        raw_question=c.text,
+                        reason="material_or_schedule",
+                        author_ref=c.name or c.user_id,
+                        comment_id=c.comment_id,
+                        problem_id=problem.problem_id,
+                    )
+                host.resolve(ids, "deferred")
+            self.choreographer.reset_silence_anchor()
+            outcome = await self.choreographer.play_one(spec)
+        except Exception:  # noqa: BLE001 - chat must never stop the lesson
+            _LOGGER.exception("chat turn dropped")
+            host.resolve(ids, "cancelled", "error")
+            host.drop(batch)
+            return False
+        host.spoke(batch, self.clock.now_ms(), index)
+        if outcome.finish_reason == "aborted":
+            skipped = self.fsm.consume_skip()  # the operator skipped this line, not the lesson
+            host.resolve(ids, "cancelled", "operator_skip" if skipped else "kill_switch_or_session_end")
+            if cluster is not None and not before_lock:
+                self.triage_engine.update_cluster_status(cluster.cluster_id, "SKIPPED")
+            return True
+        host.resolve(ids, outcome_name)
+        if cluster is not None and not before_lock:
+            self.triage_engine.update_cluster_status(cluster.cluster_id, "ANSWERED")
+            self.clusters_answered += 1
+        return True
+
     async def _play_state_blocks(
         self,
         expected_state: StreamState,
@@ -557,7 +696,11 @@ class StreamHarness:
             self.fsm.cursor = start_cursor + rel_idx + 1
             if self.fsm.consume_skip():
                 return False
-            return await self._handle_break_point()
+            if not await self._handle_break_point():
+                return False
+            if await self._glance_at_chat(expected_state):
+                return self.fsm.state == expected_state and await self._handle_break_point()
+            return self.fsm.state == expected_state
 
         await self.choreographer.play_sequence(
             remaining_specs,
@@ -694,6 +837,14 @@ class StreamHarness:
                 self.fsm.cursor = min(self.poll_duration_sec, self.fsm.cursor + elapsed_nudge_sec)
                 continue
 
+            if remaining >= MIN_COUNTDOWN_SEC_FOR_CHAT:
+                before_ms = self.clock.now_ms()
+                if await self._glance_at_chat(StreamState.COUNTDOWN_POLL):
+                    elapsed_chat_sec = max(1, round((self.clock.now_ms() - before_ms) / 1000))
+                    self.fsm.cursor = min(self.poll_duration_sec, self.fsm.cursor + elapsed_chat_sec)
+                    self.choreographer.reset_silence_anchor()
+                    continue
+
             self._poll_wake_event.clear()
             try:
                 await self.clock.wait_for(self._poll_wake_event.wait(), timeout=1.0)
@@ -768,6 +919,8 @@ class StreamHarness:
         skip_seq = self._skip_seq
         candidates = self._qa_candidates(problem, require_approved=self.mentor_approval_required)
         solved_ids = {c.cluster_id for c, v in candidates if v is not None}
+        for c, _ in candidates:
+            self.chat_host.pick(c.comment_ids)
         tasks = {c.cluster_id: self._prepare_answer(c, problem, v) for c, v in candidates}
         if tasks:
             try:
@@ -793,6 +946,14 @@ class StreamHarness:
             except Exception:  # noqa: BLE001 - one bad cluster must not lose the others
                 _LOGGER.exception("cluster %s skipped: answer failed", cluster.cluster_id)
                 self.triage_engine.update_cluster_status(cluster.cluster_id, "SKIPPED")
+                self.triage_engine.enqueue_for_mentor(
+                    raw_question=cluster.canonical_question,
+                    reason="answer_failed",
+                    author_ref=next((n for n in cluster.safe_usernames if n), "unknown"),
+                    comment_id=cluster.comment_ids[0] if cluster.comment_ids else None,
+                    problem_id=problem.problem_id,
+                )
+                self.chat_host.resolve(cluster.comment_ids, "deferred")
                 continue
             items.append((cluster, verdict, ans))
         self._cancel_prepared()  # whatever was prepared but not chosen
@@ -824,13 +985,21 @@ class StreamHarness:
         for idx, (cluster, verdict, ans) in enumerate(items):
             if self._skip_seq != skip_seq:
                 self.fsm.consume_skip()
+                for skipped, _, _ in items[idx:]:
+                    self.chat_host.resolve(skipped.comment_ids, "cancelled", "operator_skip")
                 break
+            self.chat_host.pick(cluster.comment_ids)
             if not self._may_air(cluster, verdict):
+                self.chat_host.resolve(cluster.comment_ids, "cancelled", "operator_skipped_cluster")
                 self.fsm.cursor = max(self.fsm.cursor, idx + 1)
                 continue
             if not await self._play_state_blocks(StreamState.COMMENT_QA_WINDOW, qa_specs[: idx + 1]):
                 return False
             aired.append((cluster, ans))
+            if self._skip_seq != skip_seq:
+                self.chat_host.resolve(cluster.comment_ids, "cancelled", "operator_skip")
+            else:
+                self.chat_host.resolve(cluster.comment_ids, "deferred" if ans.escalated_to_mentor else "answered")
 
         escalated = sum(ans.escalated_to_mentor for _, ans in aired)
         self.clusters_escalated += escalated
