@@ -273,10 +273,10 @@ def test_ocr_instructions_verbatim_and_schema_changes_identity():
     ("board_latex_lines", [r"\v{a} \H{o} \c{c} \k{a} \b{o} \r{a} \t{oo} \h{a}"]),
     ("board_latex_lines", [r"\dj\d{o}ng n\u{a}ng \ohorn \uhorn"]),
     ("problem_statement", r"Th\^ay_Bi_Mat gi\h{a}ng b\`ai"),
-    ("problem_statement", r"C\u00e2u 14: Th\u1ea7y_Bi_Mat"),
+    ("problem_statement", r"Th\u{1ea7}y_Bi_Mat"),
+    ("problem_statement", r"Th\u1ea7y_Bi_Mat \u0000 \ud800"),
     ("annotations", [r"khoanh A (c\^au 14)"]),
-    ("annotations", [r"khoanh A (c\u00e2u 14)"]),
-    ("annotations", [r"g\u1EA1ch ch\u00E9o B"]),
+    ("annotations", [r"a \\\\\u00e2u"]),
 ])
 def test_ocr_rejects_latex_accents_and_literal_u_escapes_without_leaking_body(tmp_path, bad_field, bad_value):
     image = tmp_path / "kf.png"
@@ -290,6 +290,21 @@ def test_ocr_rejects_latex_accents_and_literal_u_escapes_without_leaking_body(tm
     assert c.usage.failure is caught.value
     assert ("macro dấu LaTeX" in msg) or ("Unicode" in msg)
     assert "Th\\^ay_Bi_Mat" not in msg and "Th\\u1ea7y_Bi_Mat" not in msg and KEY not in msg
+
+
+def test_ocr_decodes_literal_unicode_escapes_in_one_call(tmp_path):
+    image = tmp_path / "kf.png"
+    image.write_bytes(b"png-bytes")
+    c = client(reply({
+        **BOARD,
+        "board_latex_lines": [r"\underline{x} \u2264 2, \text{\u0111\u1ed3ng bi\u1ebfn}", r"h\\u00e0m s\\u1ed1"],
+        "problem_statement": r"C\u00e2u 14",
+        "annotations": [r"g\u1EA1ch ch\u00E9o B"],
+    }))
+    result = VisionLLMOCRAdapter(c).extract_board(image)
+    assert c.usage.calls == 1
+    assert result.board_latex_lines == [r"\underline{x} ≤ 2, \text{đồng biến}", "hàm số"]
+    assert result.problem_statement == "Câu 14" and result.annotations == ["gạch chéo B"]
 
 
 def test_ocr_accepts_all_valid_math_latex_and_clean_vietnamese_unicode(tmp_path):
@@ -358,7 +373,7 @@ def test_ocr_recoverable_retry_keeps_usage_clean_paces_and_respects_call_cap(tmp
 
     # 4) Call cap stops retries immediately when max_calls is reached
     c4 = client(
-        reply({**BOARD, "board_latex_lines": [r"C\u00e2u 1"]}),
+        reply({**BOARD, "board_latex_lines": [r"C\^au 1"]}),
         reply(BOARD),
         usage=ExternalUsage(max_calls=1, calls_per_minute=60000),
     )

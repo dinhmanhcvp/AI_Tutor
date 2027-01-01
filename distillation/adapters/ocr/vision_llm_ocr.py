@@ -52,6 +52,8 @@ OCR_RESPONSE_SCHEMA: dict[str, Any] = {
 _UNICODE_ESCAPE_RE = re.compile(
     r"\\+(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|u\{[0-9a-fA-F]{2,6}\})"
 )
+# One or two backslashes: a literal escape, or the same one escaped twice. More is a LaTeX row break, left alone.
+_DECODABLE_ESCAPE_RE = re.compile(r"(?<!\\)\\{1,2}u([0-9a-fA-F]{4})")
 _LATEX_ACCENT_RE = re.compile(
     r"(?:^|(?<!\\))(?:\\\\)*\\(?:"
     r"['`^~\"=.]"
@@ -90,6 +92,16 @@ def find_ocr_text_defect(
     return None
 
 
+def _decode_unicode_escapes(text: str) -> str:
+    """Turn a literal ``\\u0111`` into its character; unprintable ones stay and are rejected as a defect."""
+
+    def char(match: re.Match[str]) -> str:
+        decoded = chr(int(match[1], 16))
+        return decoded if decoded.isprintable() else match[0]
+
+    return _DECODABLE_ESCAPE_RE.sub(char, text)
+
+
 def _validate_ocr_reply(raw: str) -> tuple[Optional[OCRResult], str]:
     """Validate raw JSON text from Gemini; return ``(result, '')`` or ``(None, reason_category)``."""
     try:
@@ -101,6 +113,11 @@ def _validate_ocr_reply(raw: str) -> tuple[Optional[OCRResult], str]:
         board = _Board.model_validate(parsed)
     except ValidationError:
         return None, "OCR trả về sai schema."
+
+    board.board_latex_lines = [_decode_unicode_escapes(t) for t in board.board_latex_lines]
+    board.annotations = [_decode_unicode_escapes(t) for t in board.annotations]
+    if board.problem_statement is not None:
+        board.problem_statement = _decode_unicode_escapes(board.problem_statement)
 
     defect = find_ocr_text_defect(
         board_latex_lines=board.board_latex_lines,

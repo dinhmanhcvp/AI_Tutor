@@ -148,8 +148,8 @@ python distillation/evals/run_distill_evals.py
 | :--- | :--- | :--- | :--- | :--- |
 | **Core Tutor** | Phase 1 | Schemas, 5 bài mẫu, SymPy Sandbox, Math TTS Normalizer, CommentTriage + Unit/Security Tests | `[x] Hoàn tất` | 268 test PASS (31/12/2026), qua thử đối kháng |
 | **Core Tutor** | Phase 2 | StreamDirectorFSM, AudioChoreographer, Verifier/Tutor Agents, MockChatSimulator + Integration Test | `[x] Hoàn tất` | 306 test backend PASS, `run_simulation.py` chạy hết 2 bài |
-| **Core Tutor** | Phase 3 | FastAPI WS Hub + Next.js `/stage` (OBS), `/studio` (Control), `/check` (Funnel) | `[ ] Chưa bắt đầu` | — |
-| **Core Tutor** | Phase 4 | Live Adapters (YT/TTS/LLM), Post-Session Artifacts, `run_evals.py`, OBS README | `[ ] Chưa bắt đầu` | — |
+| **Core Tutor** | Phase 3 | FastAPI WS Hub + Next.js `/stage` (OBS), `/studio` (Control), `/check` (Funnel) | `[~] Đang làm` | Máy chủ WebSocket và API `/check` xong, chưa có giao diện |
+| **Core Tutor** | Phase 4 | Live Adapters (YT/TTS/LLM), Post-Session Artifacts, `run_evals.py`, OBS README | `[~] Đang làm` | Gemini, Edge-TTS, YouTube, báo cáo cuối buổi xong, chưa gọi dịch vụ thật; còn evals, README OBS |
 | **Distillation** | Phase 1 | Schemas, SQLite Checkpoint, FFmpeg Ingest, ASR+Prosody, ROI/SSIM Keyframe + Tests | `[x] Hoàn tất` | 32 test PASS, đã thử trên clip thật |
 | **Distillation** | Phase 2 | Alignment, Deictic Resolver, Pedagogy Extraction, SymPy Gate & De-id Guard + Tests | `[x] Hoàn tất` | Stage 3, 4, 5 và bộ test an toàn PASS |
 | **Distillation** | Phase 3 | ChromaDB Indexer, Graph/Lexicon Merger, Typer CLI, Backend Bridge + Synthetic E2E Test | `[x] Hoàn tất` | CLI và e2e từ video tổng hợp tới kho mẫu PASS |

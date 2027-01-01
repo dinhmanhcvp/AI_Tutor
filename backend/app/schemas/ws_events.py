@@ -18,6 +18,8 @@ WSEventType = Literal[
     "SESSION_ENDED",
     "BLOCK_PLAYBACK_FINISHED",
     "OPERATOR_COMMAND",
+    "ERROR",
+    "AUTH",
 ]
 
 OperatorCommandType = Literal[

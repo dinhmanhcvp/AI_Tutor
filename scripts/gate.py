@@ -23,15 +23,16 @@ def sources() -> list[Path]:
 
 
 def run(test: Path) -> tuple[Path, int, str]:
-    cmd = [sys.executable, "-m", "pytest", str(test), "-q", "-p", "no:cacheprovider"]
+    cmd = [sys.executable, "-m", "pytest", str(test), "-q", "-p", "no:cacheprovider", "-o", "faulthandler_timeout=90"]
     try:
         r = subprocess.run(
             cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=180, env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
         return test, r.returncode, r.stdout + r.stderr
-    except subprocess.TimeoutExpired:
-        return test, 1, "TIMEOUT sau 180 giây"
+    except subprocess.TimeoutExpired as exc:  # vết ngăn xếp của faulthandler cho biết kẹt ở đâu
+        trace = "".join(p.decode("utf-8", "replace") if isinstance(p, bytes) else p or "" for p in (exc.stdout, exc.stderr))
+        return test, 1, f"{trace}\nTIMEOUT sau 180 giây"
 
 
 def main() -> int:

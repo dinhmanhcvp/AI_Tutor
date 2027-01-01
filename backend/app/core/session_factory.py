@@ -19,6 +19,7 @@ from app.core.clock import Clock
 from app.core.comment_triage import CommentTriageEngine
 from app.core.state_machine import TransitionRecord
 from app.core.stream_harness import StreamHarness
+from app.schemas.comment import RawChatComment, TriageClassification
 from app.schemas.problem import PreVerifiedProblem
 from app.tools.distilled_knowledge import LEXICON_FILE, MisconceptionLookup, StyleRetriever
 from app.tools.math_tts_normalizer import VietnameseMathTTSNormalizer, load_distilled_lexicon
@@ -78,6 +79,7 @@ def build_harness(
     allow_off_topic_solve: bool = False,
     session_id: Optional[str] = None,
     on_state_change: Optional[Callable[[TransitionRecord], Any]] = None,
+    on_comment_triaged: Optional[Callable[[RawChatComment, TriageClassification], None]] = None,
 ) -> StreamHarness:
     """The caller closes `harness.triage_engine` and `harness.verifier_agent.sandbox`."""
     if settings.stream_mode == "POMODORO_STUDY":
@@ -114,4 +116,5 @@ def build_harness(
         stream_mode=settings.stream_mode,
         session_id=session_id,
         on_state_change=on_state_change,
+        on_comment_triaged=on_comment_triaged,
     )

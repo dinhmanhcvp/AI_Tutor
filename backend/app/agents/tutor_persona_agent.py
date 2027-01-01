@@ -21,7 +21,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.adapters.llm.base import BaseLLMAdapter, LLMGenerationMetrics
+from app.adapters.llm.base import BaseLLMAdapter, LLMBudget, LLMGenerationMetrics
 from app.adapters.llm.mock_llm import MockLLMAdapter
 from app.agents.verifier_agent import VerifierVerdict
 from app.core.audio_choreographer import BlockSpec
@@ -61,6 +61,14 @@ _SYCOPHANTIC_AGREEMENT_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+
+# Any confirmation is wrong unless the verdict is VERIFIED_CORRECT. Matched on deaccented text.
+_CONFIRMATION_RE = re.compile(
+    r"(?<!khong\s)(?<!chua\s)\b(?:dung\s*roi|chinh\s*xac|chuan\s*(?:roi|luon)|dung\s*(?:the|vay)|hoan\s*toan\s*dung|"
+    r"(?:noi|tra\s*loi|chon)\s*dung|dong\s*y)\b"
+)
+
+REPLY_CACHE_SIZE = 200
 
 _STEP_COLORS: tuple[StepColor, ...] = ("blue", "emerald", "amber", "rose", "slate")
 
@@ -227,6 +235,9 @@ class TutorPersonaAgent:
         self.temperature = temperature
         self.last_llm_latency_ms: float = 0.0
         self.total_cost_usd: float = 0.0
+        # Set by the harness; None means unlimited.
+        self.llm_budget: Optional[LLMBudget] = None
+        self._reply_cache: dict[tuple[str, str, str, str], str] = {}
 
     # ------------------------------------------------------------------ Q&A generation
     async def answer_question(
@@ -234,6 +245,7 @@ class TutorPersonaAgent:
         question: SanitizedQuestion | CommentCluster | TriagedComment,
         verdict: VerifierVerdict,
         active_problem: Optional[PreVerifiedProblem] = None,
+        use_llm: bool = True,
     ) -> TutorAnswerResult:
         """Generate a grounded spoken explanation from a sanitized question and a SymPy verdict."""
         if isinstance(question, RawChatComment) or isinstance(question, str):
@@ -298,24 +310,34 @@ class TutorPersonaAgent:
 
         metrics = LLMGenerationMetrics(provider="none", model="fallback")
         reply = ""
-        try:
-            reply, metrics = await self.clock.wait_for(
-                self.llm.generate_tutor_explanation(
-                    system_prompt=TUTOR_SYSTEM_PROMPT,
-                    user_prompt=user_prompt,
-                    temperature=self.temperature,
-                ),
-                timeout=self.llm_timeout_sec,
-            )
-        except Exception as exc:  # noqa: BLE001 - CancelledError is not caught; air the verified fact instead
-            _LOGGER.warning("tutor LLM failed (%s); using the verified fact", type(exc).__name__)
-        self._record_metrics(metrics)
+        # Same question and fact: reuse the accepted reply, with the viewer's address swapped out.
+        cache_key = (problem_ctx, verdict.status, safe_q.sanitized_text, verdict.verified_fact)
+        cached = self._reply_cache.get(cache_key)
+        if cached is not None:
+            reply = cached.replace("\0", address)
+        elif use_llm and (self.llm_budget is None or self.llm_budget.take(generation=True)):
+            try:
+                reply, metrics = await self.clock.wait_for(
+                    self.llm.generate_tutor_explanation(
+                        system_prompt=TUTOR_SYSTEM_PROMPT,
+                        user_prompt=user_prompt,
+                        temperature=self.temperature,
+                    ),
+                    timeout=self.llm_timeout_sec,
+                )
+            except Exception as exc:  # noqa: BLE001 - CancelledError is not caught; air the verified fact instead
+                _LOGGER.warning("tutor LLM failed (%s); using the verified fact", type(exc).__name__)
+            self._record_metrics(metrics)
 
         reply = reply.strip()
         if reply and _introduces_numbers(reply, verdict, active_problem, named_viewers):
             _LOGGER.warning("tutor LLM introduced a new number; using the verified fact")
             reply = ""
         final_reply = self._enforce_anti_sycophancy(reply, verdict, grounded_fact)
+        if reply and cached is None and final_reply == reply:
+            self._reply_cache[cache_key] = reply.replace(address, "\0")
+            if len(self._reply_cache) > REPLY_CACHE_SIZE:
+                del self._reply_cache[next(iter(self._reply_cache))]
         return TutorAnswerResult(
             spoken_answer=final_reply,
             verdict_status=verdict.status,
@@ -358,6 +380,16 @@ class TutorPersonaAgent:
         """Answer a `CommentCluster` and wrap it into a synchronized `COMMENT_QA_WINDOW` BlockSpec."""
         safe_q = SanitizedQuestion.from_cluster(cluster)
         ans = await self.answer_question(safe_q, verdict, active_problem=active_problem)
+        return ans, self.build_qa_block(cluster, ans, active_problem, seq_index)
+
+    def build_qa_block(
+        self,
+        cluster: CommentCluster,
+        ans: TutorAnswerResult,
+        active_problem: PreVerifiedProblem,
+        seq_index: int = 1,
+    ) -> BlockSpec:
+        safe_q = SanitizedQuestion.from_cluster(cluster)
         actions = [
             board_pin_comment_cluster(
                 sanitized_question=safe_q.sanitized_text,
@@ -367,7 +399,7 @@ class TutorPersonaAgent:
             ),
             avatar_set_state("explaining", offset_ms=0),
         ]
-        spec = BlockSpec(
+        return BlockSpec(
             block_id=f"blk_{active_problem.problem_id}_qa_{seq_index}",
             state="COMMENT_QA_WINDOW",
             problem_id=active_problem.problem_id,
@@ -376,7 +408,6 @@ class TutorPersonaAgent:
             avatar_mood="explaining",
             board_actions=actions,
         )
-        return ans, spec
 
     def _enforce_anti_sycophancy(
         self,
@@ -393,6 +424,10 @@ class TutorPersonaAgent:
             )
             if _SYCOPHANTIC_AGREEMENT_RE.search(deacc) or not has_refutation:
                 return grounded_fact
+        if verdict.status != "VERIFIED_CORRECT" and _CONFIRMATION_RE.search(
+            strip_vietnamese_diacritics(llm_reply.lower())
+        ):
+            return grounded_fact
         return llm_reply
 
     def _record_metrics(self, metrics: LLMGenerationMetrics) -> None:

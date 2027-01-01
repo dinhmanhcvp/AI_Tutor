@@ -21,15 +21,22 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional, Sequence
 
 from app.adapters.chat.base import BaseChatAdapter
+from app.adapters.llm.base import LLMBudget
 from app.adapters.stage.base import BaseStageSink
 from app.adapters.tts.base import BaseTTSAdapter
-from app.agents.tutor_persona_agent import TutorPersonaAgent
+from app.agents.tutor_persona_agent import SanitizedQuestion, TutorAnswerResult, TutorPersonaAgent
 from app.agents.verifier_agent import VerifierAgent, VerifierVerdict
 from app.core.audio_choreographer import AudioChoreographer, BlockSpec, PlaybackOutcome
 from app.core.clock import Clock
 from app.core.comment_triage import CommentTriageEngine
 from app.core.state_machine import StreamDirectorFSM, StreamState, TransitionRecord
-from app.schemas.comment import CommentCluster, PollStateSnapshot, TriagedComment
+from app.schemas.comment import (
+    CommentCluster,
+    PollStateSnapshot,
+    RawChatComment,
+    TriageClassification,
+    TriagedComment,
+)
 from app.schemas.problem import PreVerifiedProblem
 from app.schemas.ws_events import LatencyTelemetry, OperatorCommandPayload
 
@@ -63,6 +70,8 @@ _LOGGER = logging.getLogger(__name__)
 
 MAX_ANSWERS_PER_QA_WINDOW = 2
 MAX_PENDING_OFF_TOPIC = 10
+# Longest the QA window waits for a prepared answer; stays under the 3s silence rule with TTS on top.
+QA_ANSWER_WAIT_SEC = 2.0
 
 
 class StreamHarness:
@@ -87,6 +96,9 @@ class StreamHarness:
         stream_mode: str = "TRAP_HUNT",
         session_id: Optional[str] = None,
         on_state_change: Optional[Callable[[TransitionRecord], None]] = None,
+        llm_calls_per_minute: int = 10,
+        llm_calls_per_session: int = 200,
+        on_comment_triaged: Optional[Callable[[RawChatComment, TriageClassification], None]] = None,
     ) -> None:
         if not problems:
             raise ValueError("StreamHarness requires at least 1 PreVerifiedProblem")
@@ -107,6 +119,17 @@ class StreamHarness:
         self.mentor_approval_required = mentor_approval_required
         self.allow_off_topic_solve = allow_off_topic_solve
         self.session_id = session_id or f"sess_{uuid.uuid4().hex[:8]}"
+        self.on_comment_triaged = on_comment_triaged
+
+        # One budget for classification and narration: they hit the same provider quota.
+        budget = LLMBudget(clock.now_ms, llm_calls_per_minute, llm_calls_per_session)
+        self.triage_engine.llm_budget = self.tutor_agent.llm_budget = budget
+
+        # Q&A answers prepared in the background, and the verdicts behind them (one verify per cluster)
+        self._prepared: dict[str, asyncio.Task[TutorAnswerResult]] = {}
+        self._verdicts: dict[str, VerifierVerdict] = {}
+        self._skip_seq = 0
+        self._ingestion_failing = False
 
         self.fsm = StreamDirectorFSM(
             total_problems=len(self.problems), now_ms=self.clock.now_ms, skip_poll=self._walkthrough
@@ -181,6 +204,8 @@ class StreamHarness:
 
     async def skip(self) -> None:
         """Skip remaining blocks/countdown of the active state and advance immediately."""
+        self._skip_seq += 1
+        self._cancel_prepared()
         self.fsm.request_skip()
         self._poll_wake_event.set()
         await self.choreographer.abort_current_and_clear(mute_stage=False)
@@ -196,6 +221,7 @@ class StreamHarness:
     ) -> TransitionRecord:
         """Immediately mute stage, enter SAFE_FALLBACK saving exact cursor, and show fallback card."""
         rec = self.fsm.emergency_fallback(reason=reason, operator_initiated=operator_initiated)
+        self._cancel_prepared()
         self._recovered_event.clear()
         self._resume_event.set()
         self._poll_wake_event.set()
@@ -220,6 +246,7 @@ class StreamHarness:
     async def request_end_session(self) -> None:
         """Gracefully stop both loops and close the session."""
         self._end_requested = True
+        self._cancel_prepared()
         self._stop_event.set()
         self._resume_event.set()
         self._recovered_event.set()
@@ -269,7 +296,7 @@ class StreamHarness:
         try:
             await self._director_task
             # Final drain of any buffered comments that arrived during OUTRO_SUMMARY
-            await self._ingest_once()
+            await self._ingest_safely()
         finally:
             self._stop_event.set()
             self._resume_event.set()
@@ -277,6 +304,10 @@ class StreamHarness:
             self._poll_wake_event.set()
 
             await self.chat_adapter.stop()
+
+            prepared = list(self._prepared.values())
+            self._cancel_prepared()
+            await asyncio.gather(*prepared, return_exceptions=True)
 
             loop_tasks = [
                 t for t in (self._ingestion_task, self._director_task) if t is not None and not t.done()
@@ -326,11 +357,23 @@ class StreamHarness:
     # ------------------------------------------------------------------ Loop 1: Ingestion & Triage
     async def _ingestion_loop(self) -> None:
         while not self._stop_event.is_set():
-            await self._ingest_once()
+            await self._ingest_safely()
             try:
                 await self.clock.wait_for(self._stop_event.wait(), timeout=self.triage_interval_sec)
             except asyncio.TimeoutError:
                 continue
+
+    async def _ingest_safely(self) -> None:
+        """A failed round (chat, database, stage) is logged and retried on the next tick."""
+        try:
+            await self._ingest_once()
+            self._ingestion_failing = False
+        except Exception as exc:  # noqa: BLE001 - CancelledError is not caught
+            _LOGGER.exception("ingestion round failed")
+            if not self._ingestion_failing:  # tell the studio once per outage
+                self._ingestion_failing = True
+                reason = f"Đọc bình luận đang lỗi ({type(exc).__name__}), sẽ thử lại."
+                self._fire_ws_event("ERROR", {"reason": reason})
 
     async def _ingest_once(self) -> None:
         batch = await self.chat_adapter.fetch_new_comments(max_items=200)
@@ -347,6 +390,12 @@ class StreamHarness:
             active_problem=active_problem,
             poll_accepting_votes=poll_open,
         )
+        if self.on_comment_triaged is not None:
+            for item in triaged:
+                try:
+                    self.on_comment_triaged(item.raw, item.classification)
+                except Exception:  # noqa: BLE001 - an observer must not affect the broadcast
+                    _LOGGER.exception("on_comment_triaged failed")
         self.total_comments_ingested += len(triaged)
         self._seen_authors.update(c.user_id for c in batch)
         if triaged:
@@ -556,6 +605,8 @@ class StreamHarness:
             return await self._play_state_blocks(st, specs)
 
         if st == StreamState.STEP_BY_STEP_SOLUTION:
+            for cluster, verdict in self._qa_candidates(problem, require_approved=False):
+                self._prepare_answer(cluster, problem, verdict)
             step_specs: list[BlockSpec] = []
             for idx, step in enumerate(problem.verified_steps):
                 verdict = await self.verifier_agent.verify_problem_step(problem, step)
@@ -659,62 +710,138 @@ class StreamHarness:
         self.chat_adapter.set_problem_context(problem, poll_open=False)
         return True
 
-    async def _run_qa_window(self, problem: PreVerifiedProblem) -> bool:
+    def _qa_candidates(
+        self, problem: PreVerifiedProblem, require_approved: bool
+    ) -> list[tuple[CommentCluster, Optional[VerifierVerdict]]]:
         # Solved off-topic answers keep one of the two slots; clusters and they never exceed two together.
         solved = [] if self.mentor_approval_required else list(self._off_topic_solved)
         clusters = self.triage_engine.get_top_question_clusters(
             problem_id=problem.problem_id,
             limit=MAX_ANSWERS_PER_QA_WINDOW - min(1, len(solved)),
-            require_approved=self.mentor_approval_required,
+            require_approved=require_approved,
         )
-        items: list[tuple[CommentCluster, VerifierVerdict]] = []
-        for cluster in clusters:
+        items: list[tuple[CommentCluster, Optional[VerifierVerdict]]] = [(c, None) for c in clusters]
+        items.extend(solved[: MAX_ANSWERS_PER_QA_WINDOW - len(items)])
+        return items
+
+    async def _verdict_for(self, cluster: CommentCluster, problem: PreVerifiedProblem) -> VerifierVerdict:
+        verdict = self._verdicts.get(cluster.cluster_id)
+        if verdict is None:
+            verdict = await self.verifier_agent.verify_cluster(cluster, active_problem=problem)
+            self._verdicts[cluster.cluster_id] = verdict
+        return verdict
+
+    def _prepare_answer(
+        self,
+        cluster: CommentCluster,
+        problem: PreVerifiedProblem,
+        verdict: Optional[VerifierVerdict] = None,
+    ) -> asyncio.Task[TutorAnswerResult]:
+        if verdict is not None:
+            self._verdicts[cluster.cluster_id] = verdict
+        task = self._prepared.get(cluster.cluster_id)
+        if task is None:
+
+            async def _answer() -> TutorAnswerResult:
+                found = await self._verdict_for(cluster, problem)
+                return await self.tutor_agent.answer_question(
+                    SanitizedQuestion.from_cluster(cluster), found, active_problem=problem
+                )
+
+            task = self._prepared[cluster.cluster_id] = asyncio.create_task(_answer())
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        return task
+
+    def _cancel_prepared(self) -> None:
+        for task in self._prepared.values():
+            task.cancel()
+        self._prepared.clear()
+
+    def _may_air(self, cluster: CommentCluster, verdict: VerifierVerdict) -> bool:
+        """Checked at airtime: the operator may have skipped or not yet approved the cluster."""
+        if cluster.status == "SKIPPED":
+            return False
+        # Unverifiable items only air the fixed mentor line.
+        return not self.mentor_approval_required or cluster.status == "APPROVED" or not verdict.can_answer_on_air
+
+    async def _run_qa_window(self, problem: PreVerifiedProblem) -> bool:
+        skip_seq = self._skip_seq
+        candidates = self._qa_candidates(problem, require_approved=self.mentor_approval_required)
+        solved_ids = {c.cluster_id for c, v in candidates if v is not None}
+        tasks = {c.cluster_id: self._prepare_answer(c, problem, v) for c, v in candidates}
+        if tasks:
             try:
-                items.append((cluster, await self.verifier_agent.verify_cluster(cluster, active_problem=problem)))
+                await self.clock.wait_for(asyncio.wait(list(tasks.values())), timeout=QA_ANSWER_WAIT_SEC)
+            except asyncio.TimeoutError:
+                pass
+        if self._end_requested or self.fsm.state != StreamState.COMMENT_QA_WINDOW:
+            return False
+
+        items: list[tuple[CommentCluster, VerifierVerdict, TutorAnswerResult]] = []
+        for cluster, _ in candidates:
+            task = tasks[cluster.cluster_id]
+            try:
+                if task.done() and not task.cancelled():
+                    ans = task.result()
+                    verdict = self._verdicts[cluster.cluster_id]
+                else:  # too slow: air the verified fact now
+                    task.cancel()
+                    verdict = await self._verdict_for(cluster, problem)
+                    ans = await self.tutor_agent.answer_question(
+                        SanitizedQuestion.from_cluster(cluster), verdict, active_problem=problem, use_llm=False
+                    )
             except Exception:  # noqa: BLE001 - one bad cluster must not lose the others
-                _LOGGER.exception("cluster %s skipped: verification failed", cluster.cluster_id)
+                _LOGGER.exception("cluster %s skipped: answer failed", cluster.cluster_id)
                 self.triage_engine.update_cluster_status(cluster.cluster_id, "SKIPPED")
-        solved = solved[: MAX_ANSWERS_PER_QA_WINDOW - len(items)]
-        items.extend(solved)
+                continue
+            items.append((cluster, verdict, ans))
+        self._cancel_prepared()  # whatever was prepared but not chosen
 
         deferral = self._off_topic_unsolved
         already_deferred = problem.problem_id in self._deferred_problem_ids or any(
-            not v.can_answer_on_air for _, v in items
+            not v.can_answer_on_air for _, v, _ in items
         )
         if deferral is not None and not already_deferred and len(items) < MAX_ANSWERS_PER_QA_WINDOW:
-            items.append(deferral)
+            cluster, verdict = deferral
+            try:
+                ans = await self.tutor_agent.answer_question(
+                    SanitizedQuestion.from_cluster(cluster), verdict, active_problem=problem
+                )
+                items.append((cluster, verdict, ans))
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception("cluster %s skipped: answer failed", cluster.cluster_id)
 
         # Spec 3.1.7: skip immediately to next state when queue has no pending questions
         if not items:
             return True
 
-        qa_specs: list[BlockSpec] = []
-        escalated = 0
-        for idx, (cluster, verdict) in enumerate(items, start=1):
-            try:
-                ans, spec = await self.tutor_agent.answer_cluster_to_block(
-                    cluster=cluster,
-                    verdict=verdict,
-                    active_problem=problem,
-                    seq_index=idx,
-                )
-            except Exception:  # noqa: BLE001
-                _LOGGER.exception("cluster %s skipped: answer failed", cluster.cluster_id)
+        qa_specs = [
+            self.tutor_agent.build_qa_block(cluster, ans, problem, seq_index=idx)
+            for idx, (cluster, _, ans) in enumerate(items, start=1)
+        ]
+        aired: list[tuple[CommentCluster, TutorAnswerResult]] = []
+        # One block at a time so each cluster's status is read right before it airs.
+        for idx, (cluster, verdict, ans) in enumerate(items):
+            if self._skip_seq != skip_seq:
+                self.fsm.consume_skip()
+                break
+            if not self._may_air(cluster, verdict):
+                self.fsm.cursor = max(self.fsm.cursor, idx + 1)
                 continue
-            escalated += ans.escalated_to_mentor
-            qa_specs.append(spec)
+            if not await self._play_state_blocks(StreamState.COMMENT_QA_WINDOW, qa_specs[: idx + 1]):
+                return False
+            aired.append((cluster, ans))
 
-        done = await self._play_state_blocks(StreamState.COMMENT_QA_WINDOW, qa_specs)
-        if done:
-            self.clusters_escalated += escalated
-            self.clusters_answered += len(qa_specs) - escalated
-            for cluster, _ in items:
-                self.triage_engine.update_cluster_status(cluster.cluster_id, "ANSWERED")
-            del self._off_topic_solved[: len(solved)]
-            if escalated:
-                self._deferred_problem_ids.add(problem.problem_id)
-                self._off_topic_unsolved = None
-        return done
+        escalated = sum(ans.escalated_to_mentor for _, ans in aired)
+        self.clusters_escalated += escalated
+        self.clusters_answered += len(aired) - escalated
+        for cluster, _ in aired:
+            self.triage_engine.update_cluster_status(cluster.cluster_id, "ANSWERED")
+        self._off_topic_solved = [e for e in self._off_topic_solved if e[0].cluster_id not in solved_ids]
+        if escalated:
+            self._deferred_problem_ids.add(problem.problem_id)
+            self._off_topic_unsolved = None
+        return True
 
     # ------------------------------------------------------------------ telemetry & SQLite helpers
     def _schedule_state_ws_event(self, rec: TransitionRecord) -> None:

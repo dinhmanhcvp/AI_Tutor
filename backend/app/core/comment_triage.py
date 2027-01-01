@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from app.adapters.llm.base import BaseLLMAdapter, LLMCommentAnalysis
+from app.adapters.llm.base import BaseLLMAdapter, LLMBudget, LLMCommentAnalysis
 from app.adapters.llm.mock_llm import MockLLMAdapter
 from app.core.clock import Clock, RealClock
 from app.schemas.comment import (
@@ -34,6 +34,17 @@ RATE_LIMIT_MAX_COMMENTS = 8
 DUPLICATE_SPAM_THRESHOLD = 3
 LLM_CONCURRENCY = 4
 LLM_BATCH_DEADLINE_SEC = 3.0
+CLASSIFY_CACHE_SIZE = 500
+
+# A "why is step N like that" question needs no classifier. Matched on deaccented text.
+_STEP_REF_RE = re.compile(r"\bbuoc\s*([1-9])\b")
+_STEP_WHY_RE = re.compile(
+    r"\b(?:sao|tai\s*sao|vi\s*sao|lay\s*(?:o\s*)?dau|o\s*dau|giai\s*thich|giang\s*lai|khong\s*hieu|chua\s*hieu)\b"
+)
+_STEP_NOT_RULE_RE = re.compile(
+    r"\b(?:dung\s*(?:khong|ko|k|chua)|phai\s*(?:khong|ko)|tich\s*phan|dao\s*ham|ma\s*tran|logarit|luong\s*giac|"
+    r"bai\s*ngoai|ngoai\s*le|bai\s*tap|giai\s*giup|tinh\s*giup)\b"
+)
 
 
 def strip_vietnamese_diacritics(text: str) -> str:
@@ -847,6 +858,9 @@ class CommentTriageEngine:
         self.llm_deadline_sec = llm_deadline_sec
         self.on_mentor_enqueued = on_mentor_enqueued
         self.on_moderation_logged = on_moderation_logged
+        # Set by the harness; None means unlimited.
+        self.llm_budget: Optional[LLMBudget] = None
+        self._classify_cache: dict[tuple[str, str], LLMCommentAnalysis] = {}
 
         # Poll state per problem_id: {problem_id: {user_id: OptionKey}}
         self._poll_votes: dict[str, dict[str, OptionKey]] = defaultdict(dict)
@@ -1145,8 +1159,41 @@ class CommentTriageEngine:
                 triage_latency_ms=round(elapsed_ms, 3),
             )
 
-        # Stage 4: Short benign chitchat filter (e.g. "chào thầy ạ", "hay quá thầy ơi")
         deacc = strip_vietnamese_diacritics(normalize_for_shield(comment.raw_text).lower())
+
+        # Stage 3c: a plain question about one solution step; the aired text is rebuilt, never the raw comment
+        steps = set(_STEP_REF_RE.findall(deacc))
+        if (
+            active_problem is not None
+            and len(steps) == 1
+            and len(deacc.split()) <= 30
+            and _STEP_WHY_RE.search(deacc)
+            and not _STEP_NOT_RULE_RE.search(deacc)
+            and (step_id := f"s{min(steps)}") in {s.step_id for s in active_problem.verified_steps}
+        ):
+            question = f"Vì sao ở bước {min(steps)} lại làm như vậy?"
+            self._merge_into_cluster(
+                problem_id=problem_id,
+                comment=comment,
+                sanitized_question=question,
+                safe_username=safe_name,
+                referenced_step_id=step_id,
+                exact_signature=f"step:{step_id}",
+            )
+            elapsed_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
+            return TriagedComment(
+                raw=comment,
+                classification=TriageClassification(
+                    intent="STEP_QUESTION",
+                    is_safe=True,
+                    sanitized_question=question,
+                    safe_username=safe_name,
+                    referenced_step_id=step_id,
+                ),
+                triage_latency_ms=round(elapsed_ms, 3),
+            )
+
+        # Stage 4: Short benign chitchat filter (e.g. "chào thầy ạ", "hay quá thầy ơi")
         if "?" not in comment.raw_text and not _QUESTION_MARKER_RE.search(deacc):
             if len(deacc.split()) <= 7 and not re.search(r"[=\+\-\^<>]|(?:\d+\s*[xym])", deacc):
                 elapsed_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
@@ -1267,40 +1314,59 @@ class CommentTriageEngine:
     ) -> list[TriagedComment]:
         """Rules first, in arrival order (so votes never wait on the LLM), then classify the rest.
 
-        LLM calls run `LLM_CONCURRENCY` at a time under one deadline for the whole batch.
+        Repeated texts reuse the cached label. The rest goes out in `llm_adapter.batch_size` chunks,
+        `LLM_CONCURRENCY` at a time, within the budget and one deadline for the whole batch.
         """
         start_ns = time.perf_counter_ns()
         results = [self._triage_by_rules(cmt, active_problem, poll_accepting_votes) for cmt in comments]
-        slots = asyncio.Semaphore(LLM_CONCURRENCY)
-
-        async def _classify(text: str) -> LLMCommentAnalysis:
-            async with slots:
-                try:
-                    analysis, _ = await self.llm_adapter.classify_and_sanitize_comment(
-                        raw_text=normalize_for_shield(text),
-                        active_problem=active_problem,
-                    )
-                except Exception as exc:  # noqa: BLE001 - provider failure must not stop ingestion
-                    return _llm_unavailable(type(exc).__name__)
-                return analysis
-
-        tasks = {
-            i: asyncio.ensure_future(_classify(comments[i].raw_text))
+        problem_id = active_problem.problem_id if active_problem else "global"
+        keys = {
+            i: (problem_id, " ".join(normalize_for_shield(comments[i].raw_text).lower().split()))
             for i, done in enumerate(results)
             if done is None
         }
+        analyses = {key: self._classify_cache[key] for key in keys.values() if key in self._classify_cache}
+        pending = {key: comments[i].raw_text for i, key in keys.items() if key not in analyses}
+        slots = asyncio.Semaphore(LLM_CONCURRENCY)
+
+        async def _classify(chunk: list[tuple[str, str]]) -> None:
+            async with slots:
+                if self.llm_budget is not None and not self.llm_budget.take(generation=False):
+                    analyses.update((key, _llm_unavailable("budget")) for key in chunk)
+                    return
+                try:
+                    found = await self.llm_adapter.classify_batch(
+                        [normalize_for_shield(pending[key]) for key in chunk],
+                        active_problem=active_problem,
+                    )
+                except Exception as exc:  # noqa: BLE001 - provider failure must not stop ingestion
+                    analyses.update((key, _llm_unavailable(type(exc).__name__)) for key in chunk)
+                    return
+                if len(found) != len(chunk):
+                    found = [None] * len(chunk)
+                for key, analysis in zip(chunk, found):
+                    if analysis is None or (analysis.rejection_reason or "").startswith("llm_unavailable"):
+                        analyses[key] = analysis or _llm_unavailable("not classified")
+                        continue
+                    analyses[key] = self._classify_cache[key] = analysis
+                    if len(self._classify_cache) > CLASSIFY_CACHE_SIZE:
+                        del self._classify_cache[next(iter(self._classify_cache))]
+
+        order = list(pending)
+        size = max(1, self.llm_adapter.batch_size)
+        tasks = [asyncio.ensure_future(_classify(order[n : n + size])) for n in range(0, len(order), size)]
         if tasks:
             try:
-                await self.clock.wait_for(asyncio.wait(list(tasks.values())), timeout=self.llm_deadline_sec)
+                await self.clock.wait_for(asyncio.wait(tasks), timeout=self.llm_deadline_sec)
             except asyncio.TimeoutError:
                 pass
             finally:
-                late = [t for t in tasks.values() if not t.done()]
+                late = [t for t in tasks if not t.done()]
                 for task in late:
                     task.cancel()
                 await asyncio.gather(*late, return_exceptions=True)
-        for i, task in tasks.items():
-            analysis = _llm_unavailable("deadline") if task.cancelled() else task.result()
+        for i, key in keys.items():
+            analysis = analyses.get(key) or _llm_unavailable("deadline")
             results[i] = self._finish_with_llm(comments[i], analysis, active_problem, start_ns)
         return results  # type: ignore[return-value]
 
@@ -1385,6 +1451,10 @@ class CommentTriageEngine:
         self._cluster_tokens[cluster_id] = tokens
         self._cluster_Order.append(cluster_id)
         return new_cluster
+
+    def get_all_clusters(self) -> list[CommentCluster]:
+        """Copies of every cluster, any problem and status."""
+        return [c.model_copy(deep=True) for c in self._clusters.values()]
 
     def get_top_question_clusters(
         self,

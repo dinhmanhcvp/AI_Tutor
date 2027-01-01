@@ -14,6 +14,7 @@ class MockLLMAdapter(BaseLLMAdapter):
     """Offline deterministic LLM adapter mimicking structured triage and grounded tutor responses."""
 
     MODEL_NAME = "mock-tutor-v1"
+    batch_size = 20
 
     async def classify_and_sanitize_comment(
         self,

@@ -1,0 +1,200 @@
+"""FastAPI server: /ws/stage, /ws/studio, /media/tts and the /check mini-diagnostic.
+
+Run from backend/: `uvicorn app.main:app` (uvicorn listens on 127.0.0.1 unless told otherwise).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, AsyncIterator, Optional
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, ValidationError
+
+from app.adapters.stage.websocket_stage import Role, WebSocketStage, WSClient
+from app.config import AppSettings
+from app.core.clock import RealClock
+from app.core.diagnostic import DiagnosticUnavailable, get_questions, grade, public_view
+from app.core.session_manager import SessionError, SessionManager, load_problems
+from app.schemas.problem import DiagnosticQuestion, OptionKey
+from app.schemas.ws_events import OperatorCommandPayload
+
+logger = logging.getLogger(__name__)
+
+MAX_MESSAGE_CHARS = 8192
+CLOSE_TIMEOUT_SEC = 2.0
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+class ServerSettings(AppSettings):
+    allowed_origins: str = ""  # ALLOWED_ORIGINS: comma-separated, on top of localhost
+
+
+class ClientMessage(BaseModel):
+    event: str
+    session_id: Optional[str] = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class CheckAnswers(BaseModel):
+    answers: dict[str, OptionKey]
+
+
+def origin_allowed(origin: Optional[str], allowed: set[str]) -> bool:
+    if not origin:
+        return False
+    if origin.rstrip("/") in allowed:
+        return True
+    try:
+        parts = urlsplit(origin)
+        return parts.scheme in ("http", "https") and parts.hostname in LOCAL_HOSTS
+    except ValueError:
+        return False
+
+
+async def _receive(ws: WebSocket) -> ClientMessage:
+    """Raises ValueError (reason safe to send back) for anything that is not a valid message."""
+    raw = await ws.receive()
+    if raw["type"] == "websocket.disconnect":
+        raise WebSocketDisconnect(raw.get("code") or 1000)
+    text = raw.get("text")
+    if text is None:
+        raise ValueError("Chỉ nhận tin nhắn văn bản.")
+    if len(text) > MAX_MESSAGE_CHARS:
+        raise ValueError("Tin nhắn quá lớn.")
+    try:
+        return ClientMessage.model_validate_json(text)
+    except ValidationError:
+        raise ValueError("Tin nhắn không hợp lệ.") from None
+
+
+async def _authenticate(ws: WebSocket, token: str, timeout_sec: float) -> bool:
+    try:
+        message = await asyncio.wait_for(_receive(ws), timeout_sec)
+    except (ValueError, asyncio.TimeoutError):
+        return False
+    given = message.payload.get("token")
+    return (
+        message.event == "AUTH"
+        and isinstance(given, str)
+        and hmac.compare_digest(given.encode("utf-8", "replace"), token.encode("utf-8"))
+    )
+
+
+def create_app(
+    settings: Optional[ServerSettings] = None,
+    *,
+    stage: Optional[WebSocketStage] = None,
+    manager: Optional[SessionManager] = None,
+    auth_timeout_sec: float = 5.0,
+) -> FastAPI:
+    settings = settings or ServerSettings()
+    clock = RealClock()
+    hub = stage or WebSocketStage(clock)
+    sessions = manager or SessionManager(settings, hub, clock)
+    allowed = {o.strip().rstrip("/") for o in settings.allowed_origins.split(",") if o.strip()}
+    studio_token = settings.studio_token.strip()
+    media_dir = Path(settings.media_tts_dir)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        media_dir.mkdir(parents=True, exist_ok=True)
+        yield
+        await sessions.stop()
+
+    app = FastAPI(title="AI Livestream Tutor", lifespan=lifespan)
+    app.mount("/media/tts", StaticFiles(directory=media_dir, check_dir=False), name="tts")
+
+    async def handle(client: WSClient, message: ClientMessage) -> None:
+        if client.role == "stage" and message.event == "BLOCK_PLAYBACK_FINISHED":
+            hub.acknowledge(client, message.payload.get("block_id"), message.session_id)
+        elif client.role == "studio" and message.event == "OPERATOR_COMMAND":
+            try:
+                command = OperatorCommandPayload.model_validate(message.payload)
+            except ValidationError:
+                raise ValueError("Lệnh không hợp lệ.") from None
+            await sessions.command(command)
+        else:
+            raise ValueError("Sự kiện không được hỗ trợ ở đây.")
+
+    async def receive_loop(ws: WebSocket, client: WSClient) -> None:
+        while True:
+            try:
+                await handle(client, await _receive(ws))
+            except WebSocketDisconnect:
+                return
+            except (ValueError, SessionError) as exc:
+                hub.send_error(client, str(exc))
+            except Exception:
+                logger.exception("ws %s message failed", client.role)
+                hub.send_error(client, "Lỗi nội bộ.")
+
+    async def serve(ws: WebSocket, role: Role) -> None:
+        client = hub.connect(ws, role)
+        receiver = asyncio.create_task(receive_loop(ws, client))
+        try:
+            await asyncio.wait({receiver, client.sender}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            hub.disconnect(client)
+            receiver.cancel()
+            await asyncio.wait({receiver, client.sender})
+            try:
+                await asyncio.wait_for(ws.close(1013), CLOSE_TIMEOUT_SEC)
+            except Exception:  # already closed by the other side, or stuck
+                logger.debug("ws close failed", exc_info=True)
+
+    @app.websocket("/ws/stage")
+    async def ws_stage(ws: WebSocket) -> None:
+        if not origin_allowed(ws.headers.get("origin"), allowed):
+            await ws.close(1008)
+            return
+        await ws.accept()
+        await serve(ws, "stage")
+
+    @app.websocket("/ws/studio")
+    async def ws_studio(ws: WebSocket) -> None:
+        if not studio_token or not origin_allowed(ws.headers.get("origin"), allowed):
+            await ws.close(1008)
+            return
+        await ws.accept()
+        try:
+            authenticated = await _authenticate(ws, studio_token, auth_timeout_sec)
+        except WebSocketDisconnect:
+            return
+        if not authenticated:
+            await ws.close(1008)
+            return
+        await serve(ws, "studio")
+
+    @app.get("/health")
+    async def health() -> dict[str, Any]:
+        return {"status": "ok", "session_running": sessions.running}
+
+    def questions_or_404(problem_id: str) -> list[DiagnosticQuestion]:
+        try:
+            return get_questions(load_problems(settings), problem_id)
+        except DiagnosticUnavailable as exc:
+            raise HTTPException(404, str(exc)) from None
+
+    @app.get("/api/check/{problem_id}")
+    def get_check(problem_id: str) -> dict[str, Any]:
+        return {"problem_id": problem_id, "questions": [public_view(q) for q in questions_or_404(problem_id)]}
+
+    @app.post("/api/check/{problem_id}")
+    def post_check(problem_id: str, body: CheckAnswers) -> dict[str, Any]:
+        questions = questions_or_404(problem_id)  # outside the try: a broken bank must not echo its content
+        try:
+            return {"problem_id": problem_id, **grade(questions, body.answers)}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    return app
+
+
+app = create_app()
