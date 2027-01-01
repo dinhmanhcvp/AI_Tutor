@@ -285,3 +285,36 @@ def test_theory_claim_with_empty_check_is_kept_by_stage4_and_sent_to_stage5():
     claims = [{"group_key": "dinh luat", "latex": r"\text{Lực bằng khối lượng nhân gia tốc}", "sympy_check": ""}]
     out, _ = run(lambda d: {"claims": claims})
     assert len(out.claims) == 1 and out.claims[0].sympy_check == "" and not out.rejected
+
+
+def test_theory_problem_step_gets_named_constant_and_never_passes_real_gate():
+    from distillation.backend_bridge import get_default_sandbox
+    from distillation.stages.s4_extract_pedagogy import THEORY_CHECK
+    from distillation.stages.s5_verify_sanitize import MathGate
+
+    problem = {**EXAMPLES[1]["problems"][0], "claim_refs": [0],
+               "statement_latex": "Phát biểu nào đúng về định luật hai Newton với vật 7 kg?",
+               "verified_steps": [{"latex": r"\text{Gia tốc tỉ lệ thuận với lực}", "sympy_check": "  ",
+                                   "key_point": "Định luật."}]}
+    response = {**EXAMPLES[1], "problems": [problem]}
+    out, _ = run(lambda d: response)
+    assert not [r for r in out.rejected if r.item_type == "problem"], out.rejected
+    step = out.problems[0].problem.verified_steps[0]
+    assert step.sympy_check == THEORY_CHECK == "theory"
+    assert out.problems[0].problem.verified is False
+    assert MathGate(get_default_sandbox()).check(step.sympy_check).endswith("check is not a comparison")
+
+
+@pytest.mark.parametrize("check, kept", [(None, True), (5, False), (["x"], False)])
+def test_non_string_step_check_never_crashes_stage4(check, kept):
+    bad = {**EXAMPLES[1]["problems"][0], "verified_steps": [
+        {"latex": "F = 15", "sympy_check": check, "key_point": "k"}]}
+    response = {**EXAMPLES[1], "problems": [bad]}
+    out, _ = run(lambda d: response)
+    assert len(out.claims) == 1  # other items of the chunk survive
+    if kept:
+        assert out.problems[0].problem.verified_steps[0].sympy_check == "theory"
+    else:
+        assert not out.problems
+        assert any(r.item_type == "problem" and r.reason.startswith("schema: verified_steps")
+                   for r in out.rejected)

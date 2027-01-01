@@ -10,7 +10,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Literal, Optional, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from distillation.adapters.llm.base import BaseDistillLLMAdapter, LLMOutputError
 from distillation.backend_bridge import PreVerifiedProblem
@@ -143,16 +143,21 @@ sympy_check (an automatic gate rejects anything it cannot prove):
   set sympy_check to "" (empty string) and keep the claim. Never make up a check for it: `1 == 1`,
   `True`, or the same expression on both sides is meaningless and will be thrown away.
 
-Problems: same method as the board, different numbers. The LAST verified step is
+Problems: same method as the board, different numbers. A calculation problem asks for ONE NUMBER
+(e.g. the ratio a2/a1); options are plain numbers with no variable letters. A theory problem has
+sympy_check "" in its steps. The LAST verified step is
 `<computation> == <exact answer>` (number, FiniteSet or Interval). Options are values (units and
 {{...}} sets allowed), not sentences, and exactly one option equals the answer.
 claim_refs are 0-based indexes into this response's claims that the asset relies on.
-pronunciations: latex_pattern is copied from newly_written_latex and spoken_vi from the speech near it.
+pronunciations: latex_pattern is copied verbatim from newly_written_latex of this chunk; spoken_vi is copied
+exactly as the teacher said it in the transcript. If the teacher did not say it, return an empty list.
 
 Examples (format only, never reuse their content):
 {json.dumps(EXAMPLES[0], ensure_ascii=False)}
 {json.dumps(EXAMPLES[1], ensure_ascii=False)}"""
 
+# Backend VerifiedStep needs a non-empty check; this one is not a comparison, so Stage 5 never passes it.
+THEORY_CHECK = "theory"
 _PRON_WINDOW_SEC = 3.0  # the teacher speaks before the board is finished: look this far past the keyframe
 _COPY_NGRAM = 8
 # Stage 5 treats an empty source list as "nothing to check", so a lost ref must reject the asset.
@@ -217,6 +222,17 @@ class _Problem(BaseModel):
     trap_option: str
     trap_explanation: str
     verified_steps: list[dict[str, Any]]
+
+    @field_validator("verified_steps")
+    @classmethod
+    def _check_is_text(cls, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out = []
+        for step in steps:
+            check = step.get("sympy_check")
+            if check is not None and not isinstance(check, str):
+                raise ValueError("sympy_check must be a string or null")
+            out.append({**step, "sympy_check": check or ""})
+        return out
     common_student_questions: list[dict[str, Any]] = Field(default_factory=list)
     diagnostic_questions: list[dict[str, Any]] = Field(default_factory=list)
     claim_refs: list[int] = Field(default_factory=list)
@@ -479,7 +495,11 @@ class _Run:
             problem_id=key,
             subject=self.subject,
             verified=False,
-            verified_steps=[{**s, "step_id": f"{key}_s{n}"} for n, s in enumerate(data.verified_steps, 1)],
+            verified_steps=[
+                {**s, "step_id": f"{key}_s{n}",
+                 "sympy_check": s["sympy_check"].strip() or THEORY_CHECK}
+                for n, s in enumerate(data.verified_steps, 1)
+            ],
             diagnostic_questions=[
                 {**q, "diag_id": f"{key}_d{n}"} for n, q in enumerate(data.diagnostic_questions, 1)
             ],

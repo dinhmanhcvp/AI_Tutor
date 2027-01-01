@@ -1,6 +1,6 @@
 # HANDOFF: trạng thái chung (người điều phối cập nhật)
 
-Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p9. Quy trình ở `AGENTS.md`; chi tiết từng task ở `handoff/<task-id>.md`.
+Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p11. Quy trình ở `AGENTS.md`; chi tiết từng task ở `handoff/<task-id>.md`.
 
 | Task | Trạng thái | Model | Ghi chú |
 |---|---|---|---|
@@ -25,6 +25,7 @@ Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p9. Quy trình ở `AGENT
 | Chạy thử thật | XONG 01/01, chờ chủ dự án xem | | Đoạn 4 phút chạy trọn 7 stage với Whisper medium, OCR `gemini-3.5-flash-lite`, LLM `gemini-3.1-flash-lite`: 4 phút 25 giây, 42 lần gọi (14 OCR, 28 LLM). Ra 13 thẻ phong cách, 2 lỗi sai, 2 bài tập (người điều phối tính lại, đúng), 0 cách đọc; không thấy tên giáo viên trong kết quả. Chủ dự án mới đồng ý gửi ĐOẠN THỬ, chưa phải cả 8 video |
 | distill-p9-llm-cache | ACCEPTED 01/01 | claude-sonnet-5-5-medium | Cache từng lần gọi LLM ở `workspace/llm_cache` nên hết hạn mức thì chạy tiếp được; phản hồi hỏng thử lại 2 lần; lời nhắc Stage 4 để trống phép kiểm cho ý lý thuyết; cách đọc khớp "A1 bằng F chia cho M1" với "a một bằng ép chia m một". Giới hạn: số ghép như "mười lăm", "hai mươi" chưa khớp với "15", "20" (chỉ sót, không nhận sai) |
 | distill-p10-theory-review | DOING | gemini-4-carbon-medium | Chủ dự án quyết 01/01: nội dung lý thuyết SymPy không kiểm được thì giữ riêng, chờ chủ dự án duyệt |
+| distill-p11-stage4-theory | ACCEPTED 01/01 | claude-sonnet-5-5-low | Bài lý thuyết qua được Stage 4 với phép kiểm `theory` (không bao giờ qua cổng SymPy); phép kiểm null hoặc sai kiểu không làm sập stage; lời nhắc đòi phương án là số và cách đọc chép đúng lời thầy. Mục `probe_p2.py s4` "ZeroDivisionError" HỎNG đã có từ trước p9, không phải lỗi mới |
 | Còn lại từ chạy thử | TODO | | `batch` không nhận vùng che. Kho thật đòi 3 nguồn giáo viên, 8 video chỉ có 1 nguồn: chờ chủ dự án quyết |
 | core-p3, core-p4 | TODO | | Làm sau khi chạy thử thật đạt. core-p3 phải nối `StyleRetriever`, `MisconceptionLookup`, `load_distilled_lexicon` vào `StreamHarness` |
 
