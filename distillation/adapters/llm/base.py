@@ -28,8 +28,13 @@ class BaseDistillLLMAdapter(ABC):
     ) -> ModelT:
         """Return validated output or raise ``LLMOutputError``."""
         raw = self.generate_json(task=task, instructions=instructions, data=data)
-        try:
-            return response_model.model_validate_json(raw)
-        except ValidationError as exc:
-            fields = sorted({".".join(str(p) for p in e["loc"]) or "<root>" for e in exc.errors()})
-            raise LLMOutputError(f"{task}: invalid output at {', '.join(fields[:5])}") from exc
+        return parse_response(task, raw, response_model)
+
+
+def parse_response(task: str, raw: str, response_model: type[ModelT]) -> ModelT:
+    """Validate ``raw``; the error names fields only, never the response content."""
+    try:
+        return response_model.model_validate_json(raw)
+    except ValidationError as exc:
+        fields = sorted({".".join(str(p) for p in e["loc"]) or "<root>" for e in exc.errors()})
+        raise LLMOutputError(f"{task}: invalid output at {', '.join(fields[:5])}") from exc

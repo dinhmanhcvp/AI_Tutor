@@ -6,11 +6,13 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 
 import cv2
 import httpx
 import pytest
+from pydantic import BaseModel
 from typer.testing import CliRunner
 
 from distillation import cli, pipeline
@@ -608,3 +610,125 @@ def test_swallowed_failure_fails_the_stage_then_resumes(real_env, monkeypatch):
     for path in (tmp_path / "workspace").rglob("*"):
         if path.is_file():
             assert KEY.encode() not in path.read_bytes(), path.name
+
+
+# --- distill-p9: per-call LLM cache and schema retries ---
+class _Answer(BaseModel):
+    ok: int
+
+
+def _cached(tmp_path, *responses, model="m-test", schema_retries=2, calls=None):
+    usage = ExternalUsage(calls_per_minute=60000)
+    seen = calls if calls is not None else []
+    return GeminiLLMAdapter(
+        client(*responses, usage=usage, model=model, seen=seen), cache_dir=tmp_path / "llm_cache",
+        schema_retries=schema_retries,
+    ), seen
+
+
+def _ask(adapter, instructions="RULES", data=None, response_model=_Answer):
+    return adapter.generate(task="t", instructions=instructions, data=data or {"x": 1}, response_model=response_model)
+
+
+def test_llm_cache_serves_the_second_identical_call_without_the_network(tmp_path):
+    adapter, seen = _cached(tmp_path, reply({"ok": 1}))
+    assert _ask(adapter).ok == 1 and _ask(adapter).ok == 1
+    assert len(seen) == 1 and adapter.client.usage.calls == 1
+    # A new adapter (new process) reads the same file.
+    second, seen2 = _cached(tmp_path, reply({"ok": 2}))
+    assert _ask(second).ok == 1 and not seen2
+
+
+def test_llm_cache_is_not_used_when_prompt_data_model_or_schema_change(tmp_path):
+    adapter, seen = _cached(tmp_path, reply({"ok": 1}))
+    _ask(adapter)
+
+    class _Other(BaseModel):
+        ok: int
+        extra: int = 0
+
+    for other_adapter, kwargs in (
+        (adapter, {"instructions": "CHANGED"}),
+        (adapter, {"data": {"x": 2}}),
+        (adapter, {"response_model": _Other}),
+        (_cached(tmp_path, reply({"ok": 1}), model="another-model", calls=seen)[0], {}),
+    ):
+        before = len(seen)
+        _ask(other_adapter, **kwargs)
+        assert len(seen) == before + 1, kwargs
+
+
+def test_llm_cache_stores_only_valid_answers_and_survives_corrupt_files(tmp_path):
+    adapter, seen = _cached(tmp_path, reply({"wrong": 1}), schema_retries=0)
+    with pytest.raises(LLMOutputError):
+        _ask(adapter)
+    assert not list((tmp_path / "llm_cache").glob("*.json"))
+
+    good, seen = _cached(tmp_path, reply({"ok": 5}))
+    assert _ask(good).ok == 5
+    (path,) = (tmp_path / "llm_cache").glob("*.json")
+    for damage in ("{not json", json.dumps({"key": "other", "raw": '{"ok": 6}'}), json.dumps({"key": path.stem, "raw": '{"ok": "x"}'}), ""):
+        path.write_text(damage, encoding="utf-8")
+        fresh, fresh_seen = _cached(tmp_path, reply({"ok": 7}))
+        assert _ask(fresh).ok == 7 and len(fresh_seen) == 1
+        assert json.loads(path.read_text(encoding="utf-8"))["raw"] == '{"ok": 7}'  # repaired
+
+
+def test_llm_schema_failure_is_asked_again_at_most_twice_and_pays_the_cap(tmp_path):
+    adapter, seen = _cached(tmp_path, reply("junk-SECRET"), reply({"ok": "x"}), reply({"ok": 3}))
+    assert _ask(adapter).ok == 3 and len(seen) == 3 and adapter.client.usage.calls == 3
+
+    bad, seen = _cached(tmp_path / "b", reply("junk-SECRET_1"), reply({"ok": "SECRET_2"}), reply({"no": "SECRET_3"}), reply({"ok": 1}))
+    with pytest.raises(LLMOutputError) as info:
+        _ask(bad)
+    assert len(seen) == 3 and "SECRET" not in str(info.value)
+    assert bad.client.usage.failure is None
+
+    capped = GeminiLLMAdapter(client(reply("junk"), reply({"ok": 1}), usage=ExternalUsage(max_calls=1, calls_per_minute=60000)))
+    with pytest.raises(ProviderError, match="trần"):
+        _ask(capped)
+
+
+def test_mock_llm_adapter_never_caches():
+    from distillation.adapters.llm import MockLLMAdapter
+
+    assert not hasattr(MockLLMAdapter({}), "cache_dir")
+
+
+def test_job_failing_at_llm_call_n_resumes_from_call_n_across_stage3_and_stage4(real_env, monkeypatch):
+    tmp_path, _ = real_env
+    llm_calls: list[str] = []
+    plan = {"fail_at": None}
+
+    def handler(request):
+        system = json.loads(request.content)["systemInstruction"]["parts"][0]["text"]
+        if "board image" in system:
+            return reply(BOARD)
+        llm_calls.append(json.loads(request.content)["contents"][0]["parts"][0]["text"] + system[:40])
+        if plan["fail_at"] == len(llm_calls):
+            return httpx.Response(401)
+        return reply({"resolved_text": "x"} if "deictic" in system else {})
+
+    base = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: base(**{**kw, "transport": httpx.MockTransport(handler)})
+    )
+    video = make_video(tmp_path / "lecture.mp4")
+    args = ("run", "--video", video, "--teacher-id", "src_01", "--subject", "math")
+
+    assert invoke(*args).exit_code == 0
+    total = len(llm_calls)
+    assert total >= 2  # Stage 3 and Stage 4 both call the model
+
+    fail_at = total  # the last call is a Stage 4 call; Stage 3 is already behind it
+    shutil.rmtree(tmp_path / "workspace")
+    llm_calls.clear()
+    plan["fail_at"] = fail_at
+    assert invoke(*args).exit_code == 1
+    assert len(llm_calls) == fail_at
+
+    llm_calls.clear()
+    plan["fail_at"] = None
+    assert invoke(*args).exit_code == 0
+    assert len(llm_calls) == total - (fail_at - 1)  # only the call that failed, and those after it
+    assert len(list((tmp_path / "workspace" / "llm_cache").glob("*.json"))) == total

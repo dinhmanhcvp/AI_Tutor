@@ -207,3 +207,81 @@ def test_prompt_lists_schema_values_and_drives_the_hash(monkeypatch):
     before = stage.compute_input_hash(context)
     monkeypatch.setattr(stage_module, "INSTRUCTIONS", "changed")
     assert stage.compute_input_hash(context) != before
+
+
+# --- distill-p9 ---
+def _spoken_chunks(speech_by_chunk, keyframes):
+    chunks = []
+    for n, (speech, key) in enumerate(zip(speech_by_chunk, keyframes)):
+        words = [
+            TranscriptWord(word=w, start_sec=key - 6 + i * 0.3, end_sec=key - 6 + i * 0.3 + 0.2)
+            for i, w in enumerate(speech.split())
+        ]
+        board = [r"a_1 = \frac{F}{m_1}"]
+        chunks.append(chunk(n).model_copy(update={
+            "keyframe_timestamp_sec": key, "window_start_sec": key - 10, "window_end_sec": key + 10,
+            "newly_written_latex": board, "board_latex_lines": board, "full_board_latex": board[0],
+            "transcript_segments": [TranscriptSegment(start_sec=key - 6, end_sec=key - 1, text=speech, words=words)],
+            "raw_spoken_text": speech, "resolved_text": speech,
+        }))
+    return chunks
+
+
+@pytest.mark.parametrize("whisper, model_says", [
+    ("A1 bằng F chia cho M1", "a một bằng ép chia m một"),
+    ("a một bằng ép chia m một", "A1 bằng F chia M1"),
+    ("2F bằng M1", "hai ép bằng em một"),
+    ("mười hai bằng 12", "12 bằng mười hai"),
+    ("ép bằng em mờ a", "F bằng M a"),
+])
+def test_pronunciation_matches_after_normalising_both_sides(whisper, model_says):
+    (one,) = _spoken_chunks([whisper], [10.0])
+    out, _ = run(lambda d: {"pronunciations": [pron(r"a_1 = \frac{F}{m_1}", model_says)]}, one)
+    assert len(out.pronunciations) == 1, out.rejected
+
+
+@pytest.mark.parametrize("whisper, model_says", [
+    ("A1 bằng F chia cho M1", "a hai bằng ép chia m một"),       # a1 is not a2
+    ("A1 bằng F chia cho M1", "a một bằng ép nhân m một"),       # a word the teacher did not say
+    ("ta có A1 bằng F chia cho M1", "a một bằng ép chia m hai"),
+    ("A1 bằng F chia cho M1", "a một bằng gờ chia m một"),        # f is not g
+])
+def test_pronunciation_still_rejects_what_was_not_said(whisper, model_says):
+    (one,) = _spoken_chunks([whisper], [10.0])
+    out, _ = run(lambda d: {"pronunciations": [pron(r"a_1 = \frac{F}{m_1}", model_says)]}, one)
+    assert not out.pronunciations and len(out.rejected) == 1
+
+
+def test_pronunciation_window_runs_from_previous_keyframe_to_keyframe_plus_three_seconds():
+    # Words of chunk 1 are spoken 6 s before its keyframe (t=34): well after the previous keyframe (t=20).
+    first, second = _spoken_chunks(["xin chào các em", "A1 bằng F chia cho M1"], [20.0, 40.0])
+    say = lambda d: {"pronunciations": [pron(r"a_1 = \frac{F}{m_1}", "a một bằng ép chia m một")]}
+    out, _ = run(say, first, second)
+    assert len(out.pronunciations) == 1  # not limited to +-3 s around the keyframe
+
+    # Said BEFORE the previous keyframe: too early for this chunk.
+    early_first, early_second = _spoken_chunks(["A1 bằng F chia cho M1", "xin chào các em"], [20.0, 40.0])
+    early, _ = run(lambda d: {"pronunciations": [pron(r"a_1 = \frac{F}{m_1}", "a một bằng ép chia m một")]
+                              if d["transcript"][0]["text"].startswith("xin") else {}}, early_first, early_second)
+    assert not early.pronunciations
+
+    # Said up to 3 s after the keyframe still counts; 3.5 s does not.
+    (late,) = _spoken_chunks(["A1 bằng F chia cho M1"], [10.0])
+    for shift, expected in ((2.0, 1), (9.0, 0)):
+        moved = late.model_copy(update={"transcript_segments": [
+            s.model_copy(update={"start_sec": s.start_sec + shift, "end_sec": s.end_sec + shift, "words": [
+                w.model_copy(update={"start_sec": w.start_sec + shift, "end_sec": w.end_sec + shift}) for w in s.words]})
+            for s in late.transcript_segments]})
+        got, _ = run(lambda d: {"pronunciations": [pron(r"a_1 = \frac{F}{m_1}", "a một bằng ép chia m một")]}, moved)
+        assert len(got.pronunciations) == expected, shift
+
+
+def test_prompt_tells_the_model_theory_gets_an_empty_check_and_bans_trivial_checks():
+    text = stage_module.INSTRUCTIONS
+    assert 'sympy_check to "" (empty string)' in text and "1 == 1" in text and "DIFFERENT ways" in text
+
+
+def test_theory_claim_with_empty_check_is_kept_by_stage4_and_sent_to_stage5():
+    claims = [{"group_key": "dinh luat", "latex": r"\text{Lực bằng khối lượng nhân gia tốc}", "sympy_check": ""}]
+    out, _ = run(lambda d: {"claims": claims})
+    assert len(out.claims) == 1 and out.claims[0].sympy_check == "" and not out.rejected

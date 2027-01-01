@@ -15,7 +15,8 @@ def build_llm_adapter(provider: str, settings: DistillationSettings | None = Non
                 model=settings.llm_model,
                 base_url=settings.gemini_base_url,
                 allow_external_upload=settings.allow_external_upload,
-            )
+            ),
+            cache_dir=settings.workspace_dir / "llm_cache",
         )
     if provider != "mock":
         raise NotImplementedError(f"llm_provider={provider!r} chưa có (Phase 4 chỉ có 'mock' hoặc 'gemini').")

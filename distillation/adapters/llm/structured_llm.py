@@ -7,12 +7,14 @@ import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
 import httpx
 
-from distillation.adapters.llm.base import BaseDistillLLMAdapter
+from distillation.adapters.llm.base import BaseDistillLLMAdapter, LLMOutputError, ModelT, parse_response
+from distillation.state_db import atomic_write_json
 
 RETRY_AFTER_CAP_SEC = 60.0
 _LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
@@ -186,15 +188,73 @@ class GeminiClient:
 
 
 class GeminiLLMAdapter(BaseDistillLLMAdapter):
-    """``instructions`` go to the system instruction; untrusted ``data`` only to user content."""
+    """``instructions`` go to the system instruction; untrusted ``data`` only to user content.
+
+    With ``cache_dir`` every validated answer is kept on disk, so a job that dies halfway is
+    not paid for twice. A reply that fails the schema is asked again up to ``schema_retries`` times.
+    """
 
     provider_name = "gemini"
 
-    def __init__(self, client: GeminiClient) -> None:
+    def __init__(self, client: GeminiClient, *, cache_dir: Optional[Path] = None, schema_retries: int = 2) -> None:
         self.client = client
         self.model = client.model
+        self.cache_dir = cache_dir
+        self.schema_retries = max(0, schema_retries)
 
     def generate_json(self, *, task: str, instructions: str, data: dict[str, Any]) -> str:
         return self.client.generate_json(
             system=instructions, parts=[{"text": json.dumps(data, ensure_ascii=False)}]
         )
+
+    def _cache_key(self, task: str, instructions: str, data: dict[str, Any], response_model: type[ModelT]) -> str:
+        material = json.dumps(
+            {
+                "client": self.client.identity(),
+                "task": task,
+                "instructions": instructions,
+                "data": data,
+                "schema": response_model.model_json_schema(),
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    def _read_cache(self, path: Path, key: str, task: str, response_model: type[ModelT]) -> Optional[ModelT]:
+        try:
+            stored = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(stored, dict) or stored.get("key") != key or not isinstance(stored.get("raw"), str):
+                return None
+            return parse_response(task, stored["raw"], response_model)
+        except (OSError, ValueError, LLMOutputError):  # missing, unreadable, corrupt or stale: ask again
+            return None
+
+    def generate(
+        self, *, task: str, instructions: str, data: dict[str, Any], response_model: type[ModelT]
+    ) -> ModelT:
+        path: Optional[Path] = None
+        key = ""
+        if self.cache_dir is not None:
+            key = self._cache_key(task, instructions, data, response_model)
+            path = self.cache_dir / f"{key}.json"
+            cached = self._read_cache(path, key, task, response_model)
+            if cached is not None:
+                return cached
+        error: Optional[LLMOutputError] = None
+        for _ in range(1 + self.schema_retries):
+            raw = self.generate_json(task=task, instructions=instructions, data=data)
+            try:
+                result = parse_response(task, raw, response_model)
+            except LLMOutputError as exc:
+                error = exc
+                continue
+            if path is not None:
+                try:
+                    atomic_write_json(path, {"key": key, "raw": raw})
+                except OSError:
+                    pass  # a cache that cannot be written only costs a later call
+            return result
+        assert error is not None
+        raise error

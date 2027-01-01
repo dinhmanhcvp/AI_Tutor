@@ -1,6 +1,6 @@
 # HANDOFF: trạng thái chung (người điều phối cập nhật)
 
-Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p8. Quy trình ở `AGENTS.md`; chi tiết từng task ở `handoff/<task-id>.md`.
+Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p9. Quy trình ở `AGENTS.md`; chi tiết từng task ở `handoff/<task-id>.md`.
 
 | Task | Trạng thái | Model | Ghi chú |
 |---|---|---|---|
@@ -23,7 +23,9 @@ Cập nhật: 2027-01-01, sau khi nghiệm thu distill-p8. Quy trình ở `AGENT
 | distill-p7-rate-limit | ACCEPTED 01/01 | claude-sonnet-5-5-medium | Giữ nhịp theo từng model (`EXTERNAL_CALLS_PER_MINUTE`, mặc định 10), 429 chờ 60 giây. Agent treo vì máy ngủ nên handoff còn ghi DOING; người điều phối tự chạy gate và thử đối kháng, đều đạt |
 | distill-p8-ocr-quality | ACCEPTED 01/01 | gemini-4-carbon-medium | Lời nhắc OCR mới (đã thử thật trên 14 ảnh), ép `responseSchema`, thử lại tối đa 2 lần khi phản hồi hỏng, cache từng ảnh ở `workspace/ocr_cache`. Giới hạn: `\acute`, `\grave` trong công thức bị coi là dấu chữ Việt nên gọi lại |
 | Chạy thử thật | XONG 01/01, chờ chủ dự án xem | | Đoạn 4 phút chạy trọn 7 stage với Whisper medium, OCR `gemini-3.5-flash-lite`, LLM `gemini-3.1-flash-lite`: 4 phút 25 giây, 42 lần gọi (14 OCR, 28 LLM). Ra 13 thẻ phong cách, 2 lỗi sai, 2 bài tập (người điều phối tính lại, đúng), 0 cách đọc; không thấy tên giáo viên trong kết quả. Chủ dự án mới đồng ý gửi ĐOẠN THỬ, chưa phải cả 8 video |
-| Việc rút ra từ chạy thử | TODO | | (1) Stage 3 và 4 chưa cache từng lần gọi LLM: video 94 phút ước khoảng 660 lần gọi LLM, vượt 500 lần/ngày, hỏng giữa chừng là trả lại từ đầu; phải làm trước khi chạy video dài. (2) Nội dung lý thuyết (quán tính, định luật) bị cổng SymPy loại hết: 5 lỗi sai, 5 bài (thêm 1 lỗi sai và 2 bài tính toán đúng cũng bị loại vì model viết phép kiểm vô nghĩa); chờ chủ dự án quyết. (3) Bảng cách đọc trống vì lời chép ghi "A1 bằng F chia cho M1" còn model viết "a một bằng F chia m một". (4) `batch` không nhận vùng che |
+| distill-p9-llm-cache | ACCEPTED 01/01 | claude-sonnet-5-5-medium | Cache từng lần gọi LLM ở `workspace/llm_cache` nên hết hạn mức thì chạy tiếp được; phản hồi hỏng thử lại 2 lần; lời nhắc Stage 4 để trống phép kiểm cho ý lý thuyết; cách đọc khớp "A1 bằng F chia cho M1" với "a một bằng ép chia m một". Giới hạn: số ghép như "mười lăm", "hai mươi" chưa khớp với "15", "20" (chỉ sót, không nhận sai) |
+| distill-p10-theory-review | DOING | gemini-4-carbon-medium | Chủ dự án quyết 01/01: nội dung lý thuyết SymPy không kiểm được thì giữ riêng, chờ chủ dự án duyệt |
+| Còn lại từ chạy thử | TODO | | `batch` không nhận vùng che. Kho thật đòi 3 nguồn giáo viên, 8 video chỉ có 1 nguồn: chờ chủ dự án quyết |
 | core-p3, core-p4 | TODO | | Làm sau khi chạy thử thật đạt. core-p3 phải nối `StyleRetriever`, `MisconceptionLookup`, `load_distilled_lexicon` vào `StreamHarness` |
 
 ## Điều cần biết

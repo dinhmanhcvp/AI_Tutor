@@ -138,6 +138,10 @@ sympy_check (an automatic gate rejects anything it cannot prove):
   (with S.Reals), FiniteSet, Interval, Union; constants pi, oo. No units, no LaTeX.
 - Physics: substitute the numbers (3*4 == 12), never symbolic F == m*a.
 - counterexample_check substitutes concrete numbers.
+- A calculation idea: the two sides are two DIFFERENT ways to compute, giving the same result.
+- A theory idea that cannot be written as a calculation (definition, law, condition, explanation):
+  set sympy_check to "" (empty string) and keep the claim. Never make up a check for it: `1 == 1`,
+  `True`, or the same expression on both sides is meaningless and will be thrown away.
 
 Problems: same method as the board, different numbers. The LAST verified step is
 `<computation> == <exact answer>` (number, FiniteSet or Interval). Options are values (units and
@@ -149,7 +153,7 @@ Examples (format only, never reuse their content):
 {json.dumps(EXAMPLES[0], ensure_ascii=False)}
 {json.dumps(EXAMPLES[1], ensure_ascii=False)}"""
 
-_PRON_WINDOW_SEC = 3.0
+_PRON_WINDOW_SEC = 3.0  # the teacher speaks before the board is finished: look this far past the keyframe
 _COPY_NGRAM = 8
 # Stage 5 treats an empty source list as "nothing to check", so a lost ref must reject the asset.
 _BAD_REF = "claim_refs points to a missing or rejected claim"
@@ -221,6 +225,46 @@ class _Problem(BaseModel):
 # --- Text and number comparison ---
 def _words(text: str) -> list[str]:
     return re.findall(r"\w+", unicodedata.normalize("NFC", text).casefold())
+
+
+_LETTER_NAMES = {
+    "a": ("a",), "b": ("bê", "bờ", "b"), "c": ("xê", "cờ", "c"), "d": ("đê", "dờ", "d"), "e": ("e",),
+    "f": ("ép phờ", "ép", "ef", "eph", "phờ", "f"), "g": ("giê", "gờ", "g"), "h": ("hát", "hờ", "h"),
+    "i": ("i",), "l": ("eo", "lờ", "l"), "m": ("em mờ", "em", "mờ", "m"), "n": ("en nờ", "en", "nờ", "n"),
+    "p": ("pê", "pờ", "p"), "q": ("quy", "q"), "r": ("e rờ", "rờ", "r"), "s": ("ét sì", "ét", "sờ", "s"),
+    "t": ("tê", "tờ", "t"), "u": ("u",), "v": ("vê", "vờ", "v"), "x": ("ích xì", "ích", "xờ", "x"),
+    "y": ("i dài", "y"),
+}
+_LETTER_RULES = sorted(
+    ((name, letter) for letter, names in _LETTER_NAMES.items() for name in names), key=lambda r: -len(r[0])
+)
+_NUMBER_WORDS = {
+    "không": "0", "một": "1", "hai": "2", "ba": "3", "bốn": "4", "tư": "4", "năm": "5", "sáu": "6",
+    "bảy": "7", "tám": "8", "chín": "9", "mười": "10",
+}
+
+
+def _spoken_norm(text: str) -> str:
+    """Comparable form of speech or Whisper text: "A1 bằng F chia cho M1" == "a một bằng ép chia m một"."""
+    text = unicodedata.normalize("NFC", text).casefold().replace("_", " ")
+    text = re.sub(r"(?<=[^\W\d_])(?=\d)|(?<=\d)(?=[^\W\d_])", " ", text)  # "a1" -> "a 1", "2f" -> "2 f"
+    words = re.findall(r"\w+", text)
+    out: list[str] = []
+    i = 0
+    while i < len(words):
+        for name, letter in _LETTER_RULES:
+            parts = name.split()
+            if words[i:i + len(parts)] == parts:
+                out.append(letter)
+                i += len(parts)
+                break
+        else:
+            word = words[i]
+            out.append(_NUMBER_WORDS.get(word, word))
+            i += 1
+    text = " ".join(out)
+    text = re.sub(r"\bchia cho\b", "chia", text)
+    return re.sub(r"\b10 (\d)\b", r"1\1", text)  # "mười hai" -> 12
 
 
 def _squash(latex: str) -> str:
@@ -306,6 +350,8 @@ class _Run:
             for i in range(len(lines))
             for j in range(i + 1, len(lines) + 1)
         } | {_numbers(c.full_board_latex) for c in source.chunks}
+        keyframes = sorted(c.keyframe_timestamp_sec for c in source.chunks)
+        self.keyframes = keyframes
         self.claims: dict[str, MathStepClaim] = {}
         self.styles: dict[str, StyleCard] = {}
         self.misconceptions: dict[str, MisconceptionCandidate] = {}
@@ -394,8 +440,11 @@ class _Run:
         self.misconceptions.setdefault(key, candidate)
         return None
 
-    def spoken_near(self, timestamp: float) -> str:
-        low, high = timestamp - _PRON_WINDOW_SEC, timestamp + _PRON_WINDOW_SEC
+    def spoken_before(self, timestamp: float) -> str:
+        """Normalised speech from the previous keyframe (or video start) to ``timestamp`` + 3 s."""
+        earlier = [k for k in self.keyframes if k < timestamp]
+        low = earlier[-1] if earlier else float("-inf")
+        high = timestamp + _PRON_WINDOW_SEC
         tokens: list[str] = []
         for segment in self.segments_by_time:
             if segment.words:
@@ -404,16 +453,16 @@ class _Run:
                         tokens += _words(word.word)
             elif segment.end_sec >= low and segment.start_sec <= high:
                 tokens += _words(segment.text)
-        return f" {' '.join(tokens)} "
+        return f" {_spoken_norm(' '.join(tokens))} "
 
     def add_pronunciation(self, chunk: AlignedChunk, index: int, item: Any) -> Optional[str]:
         data = _Pronunciation.model_validate(item)
         pattern = _squash(data.latex_pattern)
-        spoken = " ".join(_words(data.spoken_vi))
+        spoken = _spoken_norm(data.spoken_vi)
         if not pattern or not any(pattern in _squash(line) for line in chunk.newly_written_latex):
             return "latex_pattern is not in newly_written_latex"
-        if not spoken or f" {spoken} " not in self.spoken_near(chunk.keyframe_timestamp_sec):
-            return "spoken_vi was not said within 3 s of the keyframe"
+        if not spoken or f" {spoken} " not in self.spoken_before(chunk.keyframe_timestamp_sec):
+            return "spoken_vi was not said between the previous keyframe and 3 s after this one"
         key = _stable_id("pron", self.job_id, pattern, spoken)
         entry = MathPronunciationEntry(**data.model_dump(), frequency=1, approved=False)
         self.pronunciations.setdefault(key, entry)
