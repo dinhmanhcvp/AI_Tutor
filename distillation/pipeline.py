@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
-from distillation.adapters.llm import build_llm_adapter
-from distillation.adapters.ocr import BaseOCRAdapter
+from distillation.adapters.llm import ExternalUsage, GeminiClient, MockLLMAdapter, build_llm_adapter
+from distillation.adapters.ocr import BaseOCRAdapter, MockOCRAdapter, VisionLLMOCRAdapter
 from distillation.config import DistillationSettings
 from distillation.schemas.raw import IngestArtifact, ROIConfig, VideoJob
 from distillation.stages.base import BasePipelineStage, PipelineContext
 from distillation.stages.s0_ingest import IngestStage
-from distillation.stages.s1_asr_prosody import ASRProsodyStage, BaseASRAdapter, build_asr_adapter
+from distillation.stages.s1_asr_prosody import ASRProsodyStage, BaseASRAdapter, MockASR, build_asr_adapter
 from distillation.stages.s2_keyframe_ocr import KeyframeOCRStage
 from distillation.stages.s3_align_prune import AlignPruneStage
 from distillation.stages.s4_extract_pedagogy import ExtractPedagogyStage
@@ -24,6 +25,8 @@ from distillation.state_db import StateDB, atomic_write_text
 
 # Sidecar next to the s5 artifact: which forbidden_terms it was sanitized with.
 TERMS_FILE = "s5_terms.sha256"
+# Sidecar listing the mock providers a finished job used ("[]" means all real).
+MOCK_FILE = "mock_providers.json"
 
 
 def terms_fingerprint(settings: DistillationSettings) -> str:
@@ -31,10 +34,17 @@ def terms_fingerprint(settings: DistillationSettings) -> str:
 
 
 def build_ocr_adapter(settings: DistillationSettings) -> Optional[BaseOCRAdapter]:
-    """``None`` lets Stage 2 use its offline mock; any other provider must fail loudly."""
-    if settings.ocr_provider != "mock":
-        raise NotImplementedError(f"ocr_provider={settings.ocr_provider!r} chưa có (Phase 4); hãy dùng 'mock'.")
-    return None
+    """``None`` lets Stage 2 use its offline mock."""
+    if settings.ocr_provider == "mock":
+        return None
+    return VisionLLMOCRAdapter(
+        GeminiClient(
+            api_key=settings.vision_ocr_api_key,
+            model=settings.vision_ocr_model,
+            base_url=settings.gemini_base_url,
+            allow_external_upload=settings.allow_external_upload,
+        )
+    )
 
 
 @dataclass
@@ -89,6 +99,13 @@ class DistillationPipeline:
         for stage in initial_stages:
             self.register_stage(stage)
 
+        self.usage = ExternalUsage(max_calls=self.settings.max_external_calls_per_run)
+        self.mock_providers = {
+            name for name in ("asr", "ocr", "llm") if getattr(self.settings, f"{name}_provider") == "mock"
+        }
+        # Extra input-hash material for stages whose own hash does not cover the model.
+        self.hash_salts: dict[str, str] = {}
+
     @property
     def stage_names(self) -> tuple[str, ...]:
         """Ordered tuple of registered stage identifiers."""
@@ -131,6 +148,9 @@ class DistillationPipeline:
 
         job = context.require_job()
         self.state_db.ensure_stages(job.job_id, self.stage_names)
+        self.usage.failure = None
+        mock_file = self.settings.artifacts_dir / job.job_id / MOCK_FILE
+        mock_file.unlink(missing_ok=True)  # an interrupted run must not keep an older "all real" mark
 
         executed_stages: list[str] = []
         skipped_stages: list[str] = []
@@ -139,7 +159,7 @@ class DistillationPipeline:
         preceding_names: list[str] = []
 
         for stage in self._stages:
-            own_hash = stage.compute_input_hash(context)
+            own_hash = stage.compute_input_hash(context) + self.hash_salts.get(stage.stage_name, "")
             deps = (
                 tuple(preceding_names)
                 if stage.upstream_stages is None
@@ -183,6 +203,9 @@ class DistillationPipeline:
 
             try:
                 result = stage.execute(context)
+                if self.usage.failure is not None:  # the stage swallowed it: discard the degraded output
+                    result.artifact_path.unlink(missing_ok=True)
+                    raise self.usage.failure
                 self.state_db.save_stage_done(
                     job.job_id,
                     stage.stage_name,
@@ -203,6 +226,7 @@ class DistillationPipeline:
             atomic_write_text(
                 self.settings.artifacts_dir / job.job_id / TERMS_FILE, terms_fingerprint(self.settings)
             )
+        atomic_write_text(mock_file, json.dumps(sorted(self.mock_providers)))
         completed_job = self.state_db.mark_job_done(job.job_id)
         return PipelineRunResult(
             job=completed_job,
@@ -217,11 +241,13 @@ class DistillationPipeline:
 def build_pipeline(settings: Optional[DistillationSettings] = None) -> DistillationPipeline:
     """Full s0..s6 pipeline for ``settings``."""
     settings = settings or DistillationSettings()
-    llm = build_llm_adapter(settings.llm_provider)
-    return DistillationPipeline(
+    llm = build_llm_adapter(settings.llm_provider, settings)
+    ocr = build_ocr_adapter(settings)  # both refuse here, before any stage, without upload consent
+    asr = build_asr_adapter(settings)
+    pipeline = DistillationPipeline(
         settings=settings,
-        asr_adapter=build_asr_adapter(settings),
-        ocr_adapter=build_ocr_adapter(settings),
+        asr_adapter=asr,
+        ocr_adapter=ocr,
         extra_stages=[
             AlignPruneStage(llm, settings),
             ExtractPedagogyStage(llm),
@@ -229,3 +255,14 @@ def build_pipeline(settings: Optional[DistillationSettings] = None) -> Distillat
             IndexExportStage(),
         ],
     )
+    for name, adapter, mock_type in (("asr", asr, MockASR), ("ocr", ocr, MockOCRAdapter), ("llm", llm, MockLLMAdapter)):
+        if isinstance(adapter, mock_type):
+            pipeline.mock_providers.add(name)
+    for adapter in (llm, ocr):
+        if client := getattr(adapter, "client", None):
+            client.usage = pipeline.usage  # one budget for OCR and LLM
+    if isinstance(ocr, VisionLLMOCRAdapter):
+        pipeline.hash_salts["s2_keyframe_ocr"] = ocr.identity
+    if client := getattr(llm, "client", None):
+        pipeline.hash_salts["s3_align_prune"] = client.identity()
+    return pipeline

@@ -57,6 +57,7 @@ class DistillationSettings(BaseSettings):
     ocr_provider: Literal["mock", "vision_llm"] = "mock"
     vision_ocr_provider: str = "mock"
     vision_ocr_api_key: str = ""
+    vision_ocr_model: str = ""
     keyframe_sample_fps: float = Field(default=1.0, gt=0.05, le=30.0)
     keyframe_stability_duration_sec: float = Field(default=1.5, gt=0.0, le=30.0)
     keyframe_change_threshold: float = Field(default=0.006, gt=0.0001, lt=1.0)
@@ -65,6 +66,12 @@ class DistillationSettings(BaseSettings):
     # Stage 3-6 downstream parameters
     llm_provider: str = "mock"
     llm_api_key: str = ""
+    llm_model: str = ""
+
+    # Real providers send board images and speech to a third party: opt in explicitly.
+    allow_external_upload: bool = False
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    max_external_calls_per_run: int = Field(default=500, ge=1)
     min_distinct_teacher_sources: int = Field(default=3, ge=1)
     forbidden_terms: list[str] = Field(default_factory=list)
 

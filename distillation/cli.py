@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from distillation import pipeline as pipelines
+from distillation.adapters.llm import ExternalUsage, ProviderError
 from distillation.config import DistillationSettings
 from distillation.deidentify import Deidentifier
 from distillation.schemas.raw import BoundingBox, ROIConfig, VideoJob, validate_source_teacher_id
@@ -45,7 +46,7 @@ def _say(settings: Optional[DistillationSettings], text: str) -> None:
 
 
 def _explain(exc: Exception) -> str:
-    if isinstance(exc, (CliError, NotImplementedError)):
+    if isinstance(exc, (CliError, NotImplementedError, ProviderError)):
         return str(exc)
     if isinstance(exc, MissingAudioStreamError):
         return "Video không có tiếng."
@@ -78,6 +79,11 @@ def _friendly(**overrides: Any) -> Iterator[DistillationSettings]:
 
 def _mock(enabled: bool) -> dict[str, str]:
     return {"asr_provider": "mock", "ocr_provider": "mock", "llm_provider": "mock"} if enabled else {}
+
+
+def _say_usage(settings: DistillationSettings, usage: ExternalUsage) -> None:
+    if usage.calls:
+        _say(settings, f"Gọi ngoài: {usage.calls} lần, token vào {usage.prompt_tokens}, ra {usage.output_tokens}.")
 
 
 def _box(text: str) -> BoundingBox:
@@ -121,11 +127,15 @@ def run(
     with _friendly(**_mock(mock)) as settings:
         config = ROIConfig(board_bbox=_box(roi) if roi else None, exclude_bboxes=[_box(b) for b in exclude or []])
         _check_inputs(video, teacher_id, config, chat)
-        result = pipelines.build_pipeline(settings).run(
-            video, source_teacher_id=teacher_id, subject=subject, roi_config=config, chat_replay_path=chat
-        )
-        _say(settings, f"Xong {result.job_id}: chạy {len(result.executed_stages)} stage, "
-                       f"bỏ qua {len(result.skipped_stages)}.")
+        pipeline = pipelines.build_pipeline(settings)
+        try:
+            result = pipeline.run(
+                video, source_teacher_id=teacher_id, subject=subject, roi_config=config, chat_replay_path=chat
+            )
+            _say(settings, f"Xong {result.job_id}: chạy {len(result.executed_stages)} stage, "
+                           f"bỏ qua {len(result.skipped_stages)}.")
+        finally:
+            _say_usage(settings, pipeline.usage)
 
 
 @app.command()
@@ -169,6 +179,7 @@ def batch(
                 skipped += 1
                 _say(settings, f"Dòng {number}: bỏ qua {result.job_id} (đã xong).")
         _say(settings, f"Tổng kết: {done} xong, {skipped} bỏ qua, {failed} hỏng.")
+        _say_usage(settings, pipeline.usage)
         if failed:
             raise typer.Exit(1)
 
@@ -228,6 +239,7 @@ def review_quarantine(job_id: Annotated[str, typer.Option(help="Mã job.")]) -> 
 def export_to_tutor(
     out: Annotated[Optional[Path], typer.Option(help="Thư mục đích.")] = None,
     min_sources: Annotated[Optional[int], typer.Option(min=1, help="Số nguồn tối thiểu.")] = None,
+    allow_mock: Annotated[bool, typer.Option("--allow-mock", help="Xuất cả job chạy bằng mock (nội dung giả).")] = False,
 ) -> None:
     """Gộp mọi job đã xong và xuất cho gia sư."""
     with _friendly() as settings:
@@ -242,6 +254,12 @@ def export_to_tutor(
             if None in paths or not stamp.is_file() or stamp.read_text() != pipelines.terms_fingerprint(settings):
                 refused += 1
                 _say(settings, f"Từ chối {job.job_id}: thiếu kết quả hoặc forbidden_terms đã đổi. Hãy chạy lại video này.")
+                continue
+            mark = settings.artifacts_dir / job.job_id / pipelines.MOCK_FILE
+            if not allow_mock and (not mark.is_file() or mark.read_text(encoding="utf-8") != "[]"):
+                refused += 1
+                _say(settings, f"Từ chối {job.job_id}: chạy bằng provider mock hoặc không rõ nguồn gốc. "
+                               "Chỉ dùng --allow-mock để thử nghiệm.")
                 continue
             assets, asr, extraction = (p.read_text(encoding="utf-8") for p in paths)
             jobs.append(JobExport(

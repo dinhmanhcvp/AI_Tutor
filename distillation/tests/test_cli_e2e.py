@@ -82,8 +82,10 @@ def test_run_export_and_resume(env):
     assert review.exit_code == 0 and PHONE not in review.output, review.output
 
     out = env / "distilled"
-    assert invoke("export-to-tutor", "--out", out).exit_code == 1  # default needs 3 sources
-    export = invoke("export-to-tutor", "--out", out, "--min-sources", 1)
+    mock_refused = invoke("export-to-tutor", "--out", out, "--min-sources", 1)
+    assert mock_refused.exit_code == 1 and "mock" in mock_refused.output and not out.exists()
+    assert invoke("export-to-tutor", "--out", out, "--allow-mock").exit_code == 1  # default needs 3 sources
+    export = invoke("export-to-tutor", "--out", out, "--min-sources", 1, "--allow-mock")
     assert export.exit_code == 0, export.output
 
     bank_files = list(out.glob("*problem*.json"))
