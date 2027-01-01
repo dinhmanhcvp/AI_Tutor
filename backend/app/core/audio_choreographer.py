@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Literal, Optional, Sequence
+from typing import Any, Awaitable, Callable, Literal, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -32,6 +32,16 @@ DEFAULT_FALLBACK_SPEECH = (
 )
 DEFAULT_FALLBACK_AUDIO_URL = "/media/tts/fallback_prebuilt.mp3"
 DEFAULT_FALLBACK_DURATION_MS = 2400
+
+# Said while a slow voice is still reading the next block; the board stays as it is.
+FILLER_LINES = (
+    "Các em chờ thầy một chút nhé.",
+    "Trong lúc chờ, các em nhìn lại phần trên bảng giúp thầy nhé.",
+    "Thầy vẫn đang xem đây, một chút nữa thôi.",
+    "Bạn nào cần thì tranh thủ ghi lại vào vở nhé.",
+)
+# A block that takes longer than this is shown without its own voice.
+PATIENT_TIMEOUT_MS = 150_000
 
 FinishReason = Literal["playback_finished", "watchdog_timeout", "aborted"]
 
@@ -115,6 +125,12 @@ class AudioChoreographer:
         # Pre-normalize fallback speech once at startup so fallback requires zero live TTS calls
         self._fallback_tts_text = prepare_tts_text(DEFAULT_FALLBACK_SPEECH)
 
+        # Set for a voice slower than the silence limit: fillers then cover one patient attempt.
+        self.fillers: list[TTSResult] = []
+        self.fallback_audio: Optional[TTSResult] = None
+        self._fillers_said = 0
+        self._aborts = 0
+
         self._queue: deque[_PrebufferEntry] = deque()
         self._bg_tasks: set[asyncio.Task[None]] = set()
 
@@ -169,14 +185,20 @@ class AudioChoreographer:
             problem_id=problem_id,
             display_text=display_message,
             tts_text=self._fallback_tts_text,
-            audio_url=DEFAULT_FALLBACK_AUDIO_URL,
-            duration_ms=DEFAULT_FALLBACK_DURATION_MS,
+            **self._fallback_sound(),
             avatar_mood="thinking",
             board_actions=[
                 board_show_fallback(message=display_message, offset_ms=0),
                 avatar_set_state("thinking", offset_ms=0),
             ],
         )
+
+    def _fallback_sound(self) -> dict[str, Any]:
+        sound = self.fallback_audio
+        return {
+            "audio_url": sound.audio_url if sound else DEFAULT_FALLBACK_AUDIO_URL,
+            "duration_ms": sound.duration_ms if sound else DEFAULT_FALLBACK_DURATION_MS,
+        }
 
     def _build_degraded_content_block(self, spec: BlockSpec) -> TimelineBlock:
         """Preserve the step's `display_text` and `board_actions` when all TTS retries fail."""
@@ -191,8 +213,7 @@ class AudioChoreographer:
             problem_id=spec.problem_id,
             display_text=spec.display_text,
             tts_text=safe_tts,
-            audio_url=DEFAULT_FALLBACK_AUDIO_URL,
-            duration_ms=DEFAULT_FALLBACK_DURATION_MS,
+            **self._fallback_sound(),
             avatar_mood=spec.avatar_mood,
             board_actions=list(spec.board_actions),
         )
@@ -273,7 +294,9 @@ class AudioChoreographer:
     async def _synthesize_entry(self, entry: _PrebufferEntry) -> None:
         """Initial background lookahead attempt for `entry`."""
         entry.attempts_used += 1
-        block, err, latency_ms = await self._attempt_tts(entry.spec, self.tts_timeout_ms)
+        block, err, latency_ms = await self._attempt_tts(
+            entry.spec, PATIENT_TIMEOUT_MS if self.fillers else self.tts_timeout_ms
+        )
         entry.tts_latency_ms = latency_ms
         if block is not None:
             entry.ready_block = block
@@ -305,7 +328,11 @@ class AudioChoreographer:
             self._bg_tasks.add(task)
             task.add_done_callback(self._bg_tasks.discard)
 
-        if not entry.synth_task.done():
+        if self.fillers:
+            interrupted, silence_anchor_ms = await self._cover_slow_voice(entry, silence_anchor_ms)
+            if interrupted is not None:
+                return interrupted
+        elif not entry.synth_task.done():
             elapsed_silence_ms = max(0, self.clock.now_ms() - silence_anchor_ms)
             remaining_budget_ms = max(50, self.max_dead_air_ms - 250 - elapsed_silence_ms)
             try:
@@ -410,6 +437,57 @@ class AudioChoreographer:
             interlude_fallbacks=interludes_played,
         )
 
+    async def _cover_slow_voice(
+        self, entry: _PrebufferEntry, silence_anchor_ms: int
+    ) -> tuple[Optional[PlaybackOutcome], int]:
+        """Air fillers until `entry` is synthesized. Returns (outcome if aborted, new silence anchor)."""
+        task, aborts = entry.synth_task, self._aborts
+        assert task is not None
+        waited = 0
+        while not task.done():
+            silence_ms = self.clock.now_ms() - silence_anchor_ms
+            try:
+                await self.clock.wait_for(
+                    task, max(50, self.max_dead_air_ms - 250 - silence_ms) / 1000.0, cancel_on_timeout=False
+                )
+            except asyncio.TimeoutError:
+                pass
+            if task.done() and self._aborts == aborts:
+                break
+            sound = self.fillers[self._fillers_said % len(self.fillers)]
+            filler = TimelineBlock(
+                block_id=f"{entry.spec.block_id}__wait_{waited + 1}",
+                state=entry.spec.state,
+                problem_id=entry.spec.problem_id,
+                display_text=sound.tts_text,
+                tts_text=sound.tts_text,
+                audio_url=sound.audio_url,
+                duration_ms=sound.duration_ms,
+                avatar_mood="thinking",
+            )
+            if self._aborts == aborts:
+                waited += 1
+                self._fillers_said += 1
+                if waited == 1:
+                    self._record_fallback_trigger(entry.spec.block_id, "slow_voice")
+                outcome = await self._push_and_await(
+                    block=filler,
+                    used_fallback=True,
+                    fallback_reason="slow_voice",
+                    tts_latency_ms=0.0,
+                    silence_anchor_ms=silence_anchor_ms,
+                    interlude_fallbacks=waited,
+                )
+                silence_anchor_ms = outcome.finished_at_ms
+            else:  # skipped or muted during the silent wait: nothing of this block may air
+                now = self.clock.now_ms()
+                outcome = PlaybackOutcome(filler, True, "slow_voice", "aborted", now, now, 0, 0.0)
+            if outcome.finish_reason == "aborted":
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                return outcome, silence_anchor_ms
+        return None, silence_anchor_ms
+
     async def play_one(self, spec: BlockSpec) -> PlaybackOutcome:
         """Synthesize and play a single immediate block (such as an injected announcement)."""
         entry = _PrebufferEntry(spec=spec, enqueued_at_ms=self.clock.now_ms())
@@ -430,8 +508,8 @@ class AudioChoreographer:
             block_id=block_id,
             problem_id=problem_id,
             display_message=display_message,
-        )
-        await self.stage.push_block(block)
+        ).model_copy(update={"audio_url": DEFAULT_FALLBACK_AUDIO_URL, "duration_ms": DEFAULT_FALLBACK_DURATION_MS})
+        await self.stage.push_block(block)  # the operator muted the show: no spoken fallback here
         self._last_playback_end_ms = self.clock.now_ms()
         return block
 
@@ -535,6 +613,7 @@ class AudioChoreographer:
 
     async def abort_current_and_clear(self, mute_stage: bool = True) -> None:
         """Interrupt current playback immediately (EMERGENCY MUTE or SKIP) and clear pre-buffer."""
+        self._aborts += 1
         await self.clear_queue()
         if self._active_block is not None:
             self._retired_block_ids.add(self._active_block.block_id)

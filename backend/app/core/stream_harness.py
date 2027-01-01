@@ -24,9 +24,20 @@ from app.adapters.chat.base import BaseChatAdapter
 from app.adapters.llm.base import LLMBudget
 from app.adapters.stage.base import BaseStageSink
 from app.adapters.tts.base import BaseTTSAdapter
-from app.agents.tutor_persona_agent import SanitizedQuestion, TutorAnswerResult, TutorPersonaAgent
+from app.agents.tutor_persona_agent import (
+    MENTOR_ESCALATION_TEXT,
+    SanitizedQuestion,
+    TutorAnswerResult,
+    TutorPersonaAgent,
+)
 from app.agents.verifier_agent import VerifierAgent, VerifierVerdict
-from app.core.audio_choreographer import AudioChoreographer, BlockSpec, PlaybackOutcome
+from app.core.audio_choreographer import (
+    DEFAULT_FALLBACK_SPEECH,
+    FILLER_LINES,
+    AudioChoreographer,
+    BlockSpec,
+    PlaybackOutcome,
+)
 from app.core.chat_host import Candidate, ChatHost, short_point
 from app.core.clock import Clock
 from app.core.comment_triage import CommentTriageEngine
@@ -293,6 +304,44 @@ class StreamHarness:
             self.mentor_approval_required = payload.enabled
         elif cmd == "END_SESSION":
             await self.request_end_session()
+
+    async def fixed_sentences(self) -> list[str]:
+        """Every sentence known before the show, for a voice adapter that reads ahead."""
+        agent, total, split = self.tutor_agent, len(self.problems), self.tts_adapter.sentences
+        # Two different polls: a sentence found in both versions holds no live number.
+        polls = [
+            PollStateSnapshot(
+                problem_id="any", counts=dict.fromkeys("ABCD", n), percentages=dict.fromkeys("ABCD", 25.0 * n),
+                total_votes=4 * n, remaining_sec=0,
+            )
+            for n in (0, 1)
+        ]
+        versions = []
+        for poll in polls:
+            specs = agent.build_intro_blocks(total, walkthrough=self._walkthrough)
+            for number, problem in enumerate(self.problems, start=1):
+                specs += agent.build_present_problem_blocks(problem, number, total)
+                if not self._walkthrough:
+                    specs += [agent.build_poll_nudge_block(problem, mark, poll) for mark in (20, 40)]
+                    specs += agent.build_reveal_trap_blocks(problem, poll)
+                for idx, step in enumerate(problem.verified_steps):
+                    verdict = await self.verifier_agent.verify_problem_step(problem, step)
+                    if verdict.sympy_verified:  # otherwise the show never says it
+                        specs.append(agent.build_step_solution_block(problem, step, verdict, idx))
+                specs += agent.build_conversion_cta_blocks(problem)
+                if number < total:
+                    specs.append(agent.build_transition_block(number + 1, total))
+            specs += agent.build_outro_summary_blocks(total, poll.total_votes, walkthrough=self._walkthrough)
+            versions.append([s for spec in specs for s in split(spec.speech_text or spec.display_text)])
+        live = set(versions[0]) ^ set(versions[1])
+        lines = [s for text in (*FILLER_LINES, DEFAULT_FALLBACK_SPEECH, MENTOR_ESCALATION_TEXT) for s in split(text)]
+        return list(dict.fromkeys(lines + [s for s in versions[0] if s not in live]))
+
+    async def _read_ahead(self, text: str) -> None:
+        try:
+            await self.tts_adapter.prewarm(self.tts_adapter.sentences(text))
+        except Exception as exc:  # noqa: BLE001 - the block itself will try again on air
+            _LOGGER.warning("reading ahead failed: %s", type(exc).__name__)
 
     # ------------------------------------------------------------------ main dual-loop runner
     async def run(self) -> SessionSummary:
@@ -893,9 +942,14 @@ class StreamHarness:
 
             async def _answer() -> TutorAnswerResult:
                 found = await self._verdict_for(cluster, problem)
-                return await self.tutor_agent.answer_question(
+                ans = await self.tutor_agent.answer_question(
                     SanitizedQuestion.from_cluster(cluster), found, active_problem=problem
                 )
+                if self.choreographer.fillers:  # a slow voice
+                    ahead = asyncio.create_task(self._read_ahead(ans.spoken_answer))
+                    self._bg_event_tasks.add(ahead)
+                    ahead.add_done_callback(self._bg_event_tasks.discard)
+                return ans
 
             task = self._prepared[cluster.cluster_id] = asyncio.create_task(_answer())
             task.add_done_callback(lambda t: t.cancelled() or t.exception())

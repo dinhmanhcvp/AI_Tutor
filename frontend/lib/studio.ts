@@ -42,6 +42,8 @@ export interface StudioState {
   blockedTotal: number;
   telemetry: Json | null;
   ended: { status: string; report: string; problem: string } | null;
+  /** The voice is reading its lines ahead; the show starts by itself after that. */
+  preparing: { done: number; total: number } | null;
   approval: boolean | null;
   paused: boolean;
   /** Refusals, keyed by the control that caused them; "" when it is not known. */
@@ -63,7 +65,7 @@ interface Pending {
 
 export const initialStudio: StudioState = {
   sessionId: "none", phase: "IDLE", problemNumber: null, startedAtMs: null, clockOffsetMs: 0, speech: "",
-  questions: [], decisions: {}, mentor: [], blocked: [], blockedTotal: 0, telemetry: null, ended: null,
+  questions: [], decisions: {}, mentor: [], blocked: [], blockedTotal: 0, telemetry: null, ended: null, preparing: null,
   approval: null, paused: false, errors: {}, pending: {}, hidden: [],
 };
 
@@ -170,6 +172,8 @@ function readMentor(p: Json): MentorItem {
 
 const readBlocked = (p: Json): BlockedItem => ({ id: str(p.log_id), text: str(p.raw_text), author: str(p.raw_author_name), reason: blockedReason(str(p.matched_rule)) });
 
+const readPreparing = (p: Json): StudioState["preparing"] => ({ done: num(p.done), total: num(p.total) });
+
 const readEnded = (p: Json): NonNullable<StudioState["ended"]> => ({
   status: ENDED[str(p.status)] ?? "Buổi phát đã kết thúc.",
   report: str(p.report),
@@ -221,7 +225,16 @@ export function applyStudio(s: StudioState, m: WsMessage, now: number): StudioSt
         blocked: objects(p.blocked).map(readBlocked).reverse(), // newest first on screen
         blockedTotal: num(p.blocked_total),
         ended: isObject(p.ended) ? readEnded(p.ended) : null,
+        preparing: isObject(p.preparing) ? readPreparing(p.preparing) : null,
       };
+    case "VOICE_PREPARING": {
+      const reason = str(p.reason);
+      return {
+        ...base,
+        preparing: p.active === true ? readPreparing(p) : null,
+        errors: reason ? { ...base.errors, start: refusal(reason) } : base.errors,
+      };
+    }
     case "TRIAGE_QUEUE_UPDATED":
       return { ...base, questions: readQuestions(p.clusters) };
     case "MENTOR_QUEUE_UPDATED": {

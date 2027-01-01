@@ -28,7 +28,7 @@ class AppSettings(BaseSettings):
     # Adapter providers (offline-first defaults)
     chat_provider: Literal["mock", "youtube", "facebook"] = "mock"
     llm_provider: Literal["mock", "gemini", "openai"] = "mock"
-    tts_provider: Literal["mock", "edge_tts", "elevenlabs"] = "mock"
+    tts_provider: Literal["mock", "edge_tts", "elevenlabs", "vieneu"] = "mock"
 
     # Timing & Resilience parameters
     poll_duration_sec: int = Field(default=45, ge=10, le=300)
@@ -57,6 +57,11 @@ class AppSettings(BaseSettings):
     openai_api_key: str = ""
     elevenlabs_api_key: str = ""
     edge_tts_voice: str = "vi-VN-NamMinhNeural"
+
+    # VieNeu-TTS runs on this machine in its own Python environment; a relative path starts at the project root.
+    vieneu_python: str = ""
+    vieneu_voice: str = "Hải Đăng"
+    vieneu_precision: Literal["int8", "fp32"] = "int8"
 
     # Operator access to /studio; an empty token disables remote control.
     studio_token: str = ""

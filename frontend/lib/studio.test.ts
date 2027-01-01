@@ -96,3 +96,15 @@ test("choosing and reordering problems", () => {
   assert.deepEqual(move(list, 2, -2 + 1).map((c) => c.id), ["a", "c", "b"]);
   assert.equal(move(list, 0, -1), list);
 });
+
+test("reading ahead shows progress, then the show or the reason", () => {
+  let s = feed(initialStudio, "VOICE_PREPARING", { active: true, done: 12, total: 40 });
+  assert.deepEqual(s.preparing, { done: 12, total: 40 });
+  assert.equal(running(s), false);
+  s = feed(s, "STUDIO_SNAPSHOT", { preparing: { done: 13, total: 40 } });
+  assert.deepEqual(s.preparing, { done: 13, total: 40 });
+  const refused = feed(s, "VOICE_PREPARING", { active: false, reason: "Chưa dùng được giọng VieNeu-TTS." });
+  assert.equal(refused.preparing, null);
+  assert.equal(refused.errors.start, "Chưa dùng được giọng VieNeu-TTS.");
+  assert.equal(feed(s, "VOICE_PREPARING", { active: false, reason: "" }).errors.start, undefined);
+});

@@ -24,6 +24,7 @@ WSEventType = Literal[
     "STUDIO_SNAPSHOT",
     "STAGE_SNAPSHOT",
     "PLAYBACK_STOPPED",
+    "VOICE_PREPARING",
 ]
 
 OperatorCommandType = Literal[

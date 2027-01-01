@@ -7,7 +7,7 @@ from typing import Optional
 from app.adapters.chat.base import BaseChatAdapter
 from app.adapters.llm.base import BaseLLMAdapter
 from app.adapters.tts.base import BaseTTSAdapter
-from app.config import AppSettings
+from app.config import PROJECT_ROOT, AppSettings
 from app.core.clock import Clock, RealClock
 
 
@@ -57,4 +57,10 @@ def create_tts_adapter(settings: AppSettings, clock: Optional[Clock] = None) -> 
         from app.adapters.tts.edge_tts_adapter import EdgeTTSAdapter
 
         return EdgeTTSAdapter(settings.media_tts_dir, settings.edge_tts_voice)
+    if settings.tts_provider == "vieneu":
+        from app.adapters.tts.vieneu_adapter import VieneuTTSAdapter, shared_engine
+
+        python = PROJECT_ROOT / settings.vieneu_python
+        engine = shared_engine(python, settings.vieneu_voice, settings.vieneu_precision, settings.media_tts_dir)
+        return VieneuTTSAdapter(engine)
     raise _unsupported("TTS", settings.tts_provider)

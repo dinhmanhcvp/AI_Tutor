@@ -340,6 +340,22 @@ function Setup({ token, online, label, send, error }: { token: string; online: b
   );
 }
 
+function Preparing({ done, total, online, send, error }: { done: number; total: number; online: boolean; send: Send; error?: string }) {
+  return (
+    <section>
+      <h2 className="text-xl font-bold">
+        {total ? `Đang chuẩn bị giọng đọc ${done}/${total}` : "Đang nạp giọng đọc"}
+      </h2>
+      <progress className="mt-2 h-4 w-full" aria-label="Chuẩn bị giọng đọc" max={total || 1} value={total ? done : undefined} />
+      <p className="mt-1">Chưa lên sóng. Buổi phát tự bắt đầu khi xong; lần sau dùng lại các câu này sẽ nhanh hơn.</p>
+      <button type="button" className={`${plain} mt-3`} disabled={!online} onClick={() => send("END_SESSION", "start")}>
+        Hủy
+      </button>
+      <Refusal text={error} />
+    </section>
+  );
+}
+
 const TABS = ["questions", "mentor", "blocked"] as const;
 
 export function Studio() {
@@ -448,6 +464,8 @@ export function Studio() {
                   {state.speech ? <Prose text={state.speech} /> : <span className="text-soft">{state.phase === "COUNTDOWN_POLL" ? "Đang im lặng cho học sinh chọn đáp án." : "Chờ câu tiếp theo."}</span>}
                 </p>
               </section>
+            ) : state.preparing ? (
+              <Preparing {...state.preparing} online={online} send={send} error={state.errors.start} />
             ) : (
               <section>
                 {state.ended ? (

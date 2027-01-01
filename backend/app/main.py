@@ -20,7 +20,9 @@ from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
+from app.adapters.factory import create_tts_adapter
 from app.adapters.stage.websocket_stage import Role, WebSocketStage, WSClient
+from app.adapters.tts.vieneu_adapter import close_engines
 from app.config import AppSettings
 from app.core.clock import RealClock
 from app.core.diagnostic import DiagnosticUnavailable, get_questions, grade, public_view
@@ -119,8 +121,16 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         media_dir.mkdir(parents=True, exist_ok=True)
-        yield
-        await sessions.stop()
+        if settings.tts_provider == "vieneu":  # load the model now, so the first START waits less
+            try:
+                create_tts_adapter(settings)
+            except RuntimeError as exc:
+                logger.warning("%s", exc)
+        try:
+            yield
+            await sessions.stop()
+        finally:
+            await asyncio.to_thread(close_engines)
 
     app = FastAPI(title="AI Livestream Tutor", lifespan=lifespan)
     app.mount("/media/tts", StaticFiles(directory=media_dir, check_dir=False), name="tts")

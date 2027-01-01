@@ -11,9 +11,11 @@ from typing import Any, Callable, Optional
 from app.adapters.chat.base import BaseChatAdapter
 from app.adapters.factory import create_chat_adapter, create_llm_adapter, create_tts_adapter
 from app.adapters.llm.base import BaseLLMAdapter
-from app.adapters.stage.websocket_stage import WebSocketStage
+from app.adapters.stage.websocket_stage import NO_SESSION, WebSocketStage
 from app.adapters.tts.base import BaseTTSAdapter
+from app.adapters.tts.vieneu_adapter import VieneuError
 from app.config import AppSettings
+from app.core.audio_choreographer import DEFAULT_FALLBACK_SPEECH, FILLER_LINES
 from app.core.clock import Clock
 from app.core.report_generator import RecordingStageSink, export_session
 from app.core.session_factory import build_harness
@@ -82,6 +84,7 @@ class SessionManager:
         self._ingestion_reported = False
         self._started_ms: Optional[int] = None
         self._last_ended: Optional[dict[str, str]] = None
+        self._preparing: Optional[dict[str, int]] = None  # reading ahead, not on air yet
 
     @property
     def running(self) -> bool:
@@ -129,6 +132,8 @@ class SessionManager:
                 on_state_change=self._on_state_change,
                 on_comment_triaged=sink.record_comment,
             )
+        except VieneuError as exc:
+            raise SessionError(str(exc)) from None
         except Exception as exc:
             logger.exception("session could not be built")
             # Our factories raise these two with a readable, secret-free reason.
@@ -152,6 +157,12 @@ class SessionManager:
             raise SessionError("Thiếu target_id.")
         if payload.command == "SET_MENTOR_APPROVAL" and payload.enabled is None:
             raise SessionError("Thiếu enabled.")
+        if self._preparing is not None and self.task is not None:
+            if payload.command != "END_SESSION":
+                raise SessionError("Đang chuẩn bị giọng đọc, chưa lên sóng.")
+            self.task.cancel()
+            await asyncio.wait({self.task})
+            return
         try:
             await self.harness.handle_operator_command(payload)
         except (InvalidTransitionError, ValueError) as exc:
@@ -162,7 +173,7 @@ class SessionManager:
         harness, running = self.harness, self.running
         data: dict[str, Any] = {
             "paused": False, "approval": None, "started_at_ms": None, "questions": [],
-            "mentor": [], "blocked": [], "blocked_total": 0, "ended": self._last_ended,
+            "mentor": [], "blocked": [], "blocked_total": 0, "ended": self._last_ended, "preparing": self._preparing,
         }
         if harness is None:
             return data
@@ -177,7 +188,7 @@ class SessionManager:
         if running:
             data["paused"] = harness.fsm.is_paused or harness.fsm.pause_requested
             data["approval"] = harness.mentor_approval_required
-            data["started_at_ms"] = self._started_ms
+            data["started_at_ms"] = self._started_ms if self._preparing is None else None
             if harness.fsm.is_playing:
                 top = triage.get_top_question_clusters(harness.current_problem.problem_id, limit=5)
                 data["questions"] = [c.model_dump() for c in top]
@@ -188,7 +199,10 @@ class SessionManager:
         if not self.running or self.task is None or self.harness is None:
             return
         try:
-            await self.harness.request_end_session()
+            if self._preparing is not None:
+                self.task.cancel()
+            else:
+                await self.harness.request_end_session()
         except Exception:
             logger.exception("graceful end failed, cancelling")
             grace_sec = 0
@@ -206,8 +220,48 @@ class SessionManager:
         logger.error("comment loop died", exc_info=task.exception())
         self.stage.notify_studio_error(f"Vòng đọc bình luận đã dừng ({type(task.exception()).__name__}).")
 
+    async def _prepare_voice(self, harness: StreamHarness) -> bool:
+        """A voice slower than speech reads every fixed line first. False: cancelled or impossible, nothing aired."""
+        tts, audio = harness.tts_adapter, harness.choreographer
+        if not hasattr(tts, "prewarm"):
+            return True
+        reason = ""
+        try:
+            await self._show_progress(0, 0)
+            await tts.prewarm(await harness.fixed_sentences(), self._show_progress)
+            audio.fallback_audio = await tts.synthesize("fallback", DEFAULT_FALLBACK_SPEECH)
+            audio.fillers = [await tts.synthesize(f"filler_{i}", line) for i, line in enumerate(FILLER_LINES)]
+            audio.on_tts_fallback = self._on_tts_fallback
+            return True
+        except asyncio.CancelledError:  # the operator or the server shutdown
+            return False
+        except Exception as exc:
+            logger.exception("voice could not be prepared")
+            reason = str(exc) if isinstance(exc, VieneuError) else f"Không chuẩn bị được giọng đọc ({type(exc).__name__})."
+            return False
+        finally:
+            self._preparing = None
+            await self.stage.push_event("VOICE_PREPARING", {"active": False, "reason": reason})
+
+    async def _show_progress(self, done: int, total: int) -> None:
+        self._preparing = {"done": done, "total": total}
+        await self.stage.push_event("VOICE_PREPARING", {"active": True, **self._preparing})
+
+    def _on_tts_fallback(self, _block_id: str, reason: str) -> None:
+        if reason.startswith("tts_error"):
+            self.stage.notify_studio_error("Giọng đọc đang lỗi, có đoạn chỉ hiện chữ trên bảng.")
+
     async def _run(self, harness: StreamHarness, llm: BaseLLMAdapter) -> None:
-        started_ms = self.clock.now_ms()
+        try:
+            if await self._prepare_voice(harness):
+                await self._broadcast(harness)
+            else:
+                self.stage.begin_session(NO_SESSION)
+        finally:
+            await self._release(harness, llm)
+
+    async def _broadcast(self, harness: StreamHarness) -> None:
+        started_ms = self._started_ms = self.clock.now_ms()
         detail: dict[str, str] = {}
         summary: Optional[SessionSummary] = None
         status = "completed"
@@ -235,6 +289,9 @@ class SessionManager:
         finally:
             self._last_ended = {"status": status, **detail}
             self.stage.end_session(status, **detail)
+
+    @staticmethod
+    async def _release(harness: StreamHarness, llm: BaseLLMAdapter) -> None:
         try:
             harness.triage_engine.close()
             harness.verifier_agent.sandbox.close()
