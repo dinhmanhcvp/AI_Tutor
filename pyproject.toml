@@ -18,6 +18,14 @@ dependencies = [
 dev = [
     "pytest>=8.0.0",
 ]
+distillation = [
+    "chromadb",
+    "typer",
+    "rich",
+    "opencv-python",
+    "numpy",
+    "faster-whisper",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["backend/tests"]

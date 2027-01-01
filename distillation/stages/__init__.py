@@ -1,4 +1,4 @@
-"""Stage implementations for Lecture Distillation Phase 1."""
+"""Stage implementations for Lecture Distillation (s0..s6)."""
 
 from __future__ import annotations
 
@@ -32,8 +32,17 @@ from distillation.stages.s2_keyframe_ocr import (
     compute_ssim,
     iter_sampled_video_frames,
 )
+from distillation.stages.s3_align_prune import AlignPruneStage
+from distillation.stages.s4_extract_pedagogy import ExtractPedagogyStage
+from distillation.stages.s5_verify_sanitize import VerifySanitizeStage
+from distillation.stages.s6_index_export import IndexExportStage, export_assets
 
 __all__ = [
+    "AlignPruneStage",
+    "ExtractPedagogyStage",
+    "IndexExportStage",
+    "VerifySanitizeStage",
+    "export_assets",
     "ASRProsodyStage",
     "BaseASRAdapter",
     "BaseOCRAdapter",

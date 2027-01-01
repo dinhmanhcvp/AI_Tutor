@@ -1,4 +1,4 @@
-"""Minimal extensible pipeline runner chaining Phase 1 stages and injected downstream stages."""
+"""Checkpoint-resumable pipeline runner and the factory for the full s0..s6 pipeline."""
 
 from __future__ import annotations
 
@@ -8,14 +8,33 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from distillation.adapters.llm import build_llm_adapter
 from distillation.adapters.ocr import BaseOCRAdapter
 from distillation.config import DistillationSettings
 from distillation.schemas.raw import IngestArtifact, ROIConfig, VideoJob
 from distillation.stages.base import BasePipelineStage, PipelineContext
 from distillation.stages.s0_ingest import IngestStage
-from distillation.stages.s1_asr_prosody import ASRProsodyStage, BaseASRAdapter
+from distillation.stages.s1_asr_prosody import ASRProsodyStage, BaseASRAdapter, build_asr_adapter
 from distillation.stages.s2_keyframe_ocr import KeyframeOCRStage
-from distillation.state_db import StateDB
+from distillation.stages.s3_align_prune import AlignPruneStage
+from distillation.stages.s4_extract_pedagogy import ExtractPedagogyStage
+from distillation.stages.s5_verify_sanitize import VerifySanitizeStage
+from distillation.stages.s6_index_export import IndexExportStage
+from distillation.state_db import StateDB, atomic_write_text
+
+# Sidecar next to the s5 artifact: which forbidden_terms it was sanitized with.
+TERMS_FILE = "s5_terms.sha256"
+
+
+def terms_fingerprint(settings: DistillationSettings) -> str:
+    return hashlib.sha256("\n".join(sorted(settings.forbidden_terms)).encode("utf-8")).hexdigest()
+
+
+def build_ocr_adapter(settings: DistillationSettings) -> Optional[BaseOCRAdapter]:
+    """``None`` lets Stage 2 use its offline mock; any other provider must fail loudly."""
+    if settings.ocr_provider != "mock":
+        raise NotImplementedError(f"ocr_provider={settings.ocr_provider!r} chưa có (Phase 4); hãy dùng 'mock'.")
+    return None
 
 
 @dataclass
@@ -180,6 +199,10 @@ class DistillationPipeline:
                 self.state_db.mark_stage_failed(job.job_id, stage.stage_name, str(exc))
                 raise
 
+        if "s5_verify_sanitize" in self.stage_names:
+            atomic_write_text(
+                self.settings.artifacts_dir / job.job_id / TERMS_FILE, terms_fingerprint(self.settings)
+            )
         completed_job = self.state_db.mark_job_done(job.job_id)
         return PipelineRunResult(
             job=completed_job,
@@ -189,3 +212,20 @@ class DistillationPipeline:
             skipped_stages=skipped_stages,
             artifacts=dict(context.artifacts),
         )
+
+
+def build_pipeline(settings: Optional[DistillationSettings] = None) -> DistillationPipeline:
+    """Full s0..s6 pipeline for ``settings``."""
+    settings = settings or DistillationSettings()
+    llm = build_llm_adapter(settings.llm_provider)
+    return DistillationPipeline(
+        settings=settings,
+        asr_adapter=build_asr_adapter(settings),
+        ocr_adapter=build_ocr_adapter(settings),
+        extra_stages=[
+            AlignPruneStage(llm, settings),
+            ExtractPedagogyStage(llm),
+            VerifySanitizeStage(),
+            IndexExportStage(),
+        ],
+    )
